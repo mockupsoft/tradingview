@@ -1,0 +1,22 @@
+---
+description: Portal Next.js — API route’ları, UI, run akışı
+globs: portal/app/**/*.{ts,tsx}
+alwaysApply: false
+---
+
+# Portal uygulama katmanı
+
+## API
+
+- **`POST /api/runs`**: gövde `postRunBodySchema` (`lib/validation.ts`) — `symbol`, opsiyonel `engine` (`simple_ema_v1` | `apex_v16`), `strategyName`, `config`, `strictDataQuality`.
+- Hata **`422` + `data_quality`**: `quality.h1` ve apex için `quality.h4` — istemci bu yapıyı gösterebilmeli.
+- Route handler’lar `runtime = "nodejs"` (SQLite / sync işler).
+
+## UI
+
+- Koşu detayında bar sayımı: `snap.candles1h?.length` (apex snapshot’ta 1h ana seri).
+- TradingView widget sembolü: `BINANCE:SYMBOL` normalize et (`/runs/new` ile uyumlu).
+
+## Stil
+
+- Tailwind, koyu tema (`zinc-*`); yeni sayfalar mevcut layout/header ile uyumlu.

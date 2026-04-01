@@ -1,0 +1,596 @@
+//@version=6
+// TradingView: status satırındaki uzun input dizisini grafik/legend ayarlarından kısaltabilir veya gizleyebilirsiniz; Pine API ile tamamen kaldırılamaz.
+// 1H vs 2H: Aynı strateji 1H’da daha çok bar ve komisyon keser; gürültü daha yüksektir — mutlak getiriyi 2H ile kıyaslamak her zaman adil değildir. Profil "1H sıkı" whipsaw’u azaltmayı hedefler.
+// TradingView: strateji adının yanındaki uzun input listesi TV arayüzüdür; Pine ile gizlenemez. shorttitle kısa tutun.
+// APEX v16.1 — MTF EMA hizalama + otomatik 1H/2H profil (Özel iken TF’ye göre sıkılaştırma)
+// APEX v16 — 1H kaldıraç / short odaklı (HTF onayı, simetri seçenekleri, short-özel çıkış)
+// Backtest checklist (TradingView):
+// - Aynı sembol, aynı tarih aralığı, 1H grafik
+// - v15 vs v16: short işlem sayısı, short profit factor, max drawdown, ortalama short trade
+// - HTF short filtresini A/B ile aç/kapa karşılaştır
+// - Simetri: Legacy (v15) vs Balanced için giriş sayısı ve kalite
+// - Kaldıraç: strateji testi likidasyon/marjin simüle etmez; borsa tarafını ayrı doğrula
+strategy(
+     title                   = "APEX Regime Strategy v16.1 — MTF + TF profil",
+     shorttitle              = "APEX-v16",
+     overlay                 = true,
+     initial_capital         = 1000,
+     default_qty_type        = strategy.percent_of_equity,
+     default_qty_value       = 100,
+     commission_type         = strategy.commission.percent,
+     commission_value        = 0.045,
+     slippage                = 2,
+     pyramiding              = 0,
+     calc_on_every_tick      = false,
+     process_orders_on_close = true,
+     max_labels_count        = 500,
+     max_lines_count         = 500
+)
+
+// ─────────────────────────────────────────────
+// INPUTS — 1H kaldıraç: grup başlıkları referans (optimize değil, mantıksal yerleşim)
+// ─────────────────────────────────────────────
+g0 = "Profil"
+tradingProfile   = input.string("Özel", "Ticaret profili", group=g0, options=["Özel", "1H — sıkı (kâr odaklı)", "2H — dengeli"])
+autoTFProfile    = input.bool(true, "Özel profilde: 1H grafik=sıkı, 2H grafik=dengeli (otomatik)", group=g0)
+autoScaleCEFor1H = input.bool(true, "1H: CE +1 bar / +0.25 mult (gürültü)", group=g0)
+
+g1 = "📌 1H — Chandelier Exit"
+ceLen       = input.int(7,     "ATR Period",      group=g1, minval=3, maxval=40)
+ceMult      = input.float(1.5, "ATR Multiplier",  group=g1, step=0.25, minval=0.5, maxval=5.0)
+
+
+g2 = "📌 1H — Trend (EMA)"
+emaLen        = input.int(50,   "EMA Trend Period",   group=g2, minval=10, maxval=400)
+useEMAFilter  = input.bool(true,"EMA Filtresi Aktif", group=g2)
+
+
+g2b = "🟢 ADX & Rejim"
+useADX        = input.bool(true,  "ADX Filtresi", group=g2b)
+adxLen        = input.int(15,     "ADX Period", group=g2b, minval=7, maxval=30)
+adxMinTrend   = input.float(15.0, "ADX Min Trade", group=g2b, step=1.0, minval=5.0, maxval=40.0)
+adxTrendMode  = input.float(25.0, "Trend Mode ADX", group=g2b, step=1.0, minval=10.0, maxval=50.0)
+adxChopMode   = input.float(20.0, "Chop Mode Altı", group=g2b, step=1.0, minval=5.0, maxval=40.0)
+ceMinBars     = input.int(1,      "CE Min Süre (bar)", group=g2b, minval=1, maxval=10)
+relaxCeDurationEarlyBars = input.bool(false, "İlk 50 bar CE süre istisnası (eski davranış)", group=g2b)
+
+
+g_1h = "1H — sıkılaştırma (whipsaw)"
+minBarsBetweenEntries = input.int(4, "Min bar (girişler arası)", group=g_1h, minval=0, maxval=50)
+entriesOnlyInTrend    = input.bool(false, "Sadece trend rejiminde giriş", group=g_1h)
+disableBreakoutInChop = input.bool(true, "Chop rejiminde breakout kapat", group=g_1h)
+useMinAdxAll          = input.bool(false, "Ek ADX tabanı (tüm girişler)", group=g_1h)
+minAdxAll             = input.float(18.0, "Min ADX (ek taban)", group=g_1h, step=1.0, minval=5.0, maxval=50.0)
+
+
+g_sym = "🟣 Giriş simetrisi (Legacy = v15)"
+symmetryPreset = input.string("Legacy (v15)", "Ön ayar", group=g_sym, options=["Legacy (v15)", "Balanced slope", "Balanced slope + DMI"])
+// v15: long CE-onayda eğim yok; short CE-onayda eğim var (shortEMA_OK). Balanced: longa da eğim.
+longConfirmSlope  = symmetryPreset == "Balanced slope" or symmetryPreset == "Balanced slope + DMI"
+shortConfirmSlope = true
+requirePlusDI_Long = symmetryPreset == "Balanced slope + DMI"
+
+
+g_htf = "🟤 HTF — LONG / SHORT onayı"
+useHTFLongFilter  = input.bool(false, "HTF long filtresi aktif", group=g_htf)
+htfLongMode       = input.string("EMA bullish", "HTF long mod", group=g_htf, options=["EMA bullish", "CE bullish"])
+useHTFShortFilter = input.bool(true, "HTF short filtresi aktif", group=g_htf)
+htfTimeframe      = input.timeframe("240", "Üst zaman dilimi", group=g_htf)
+htfShortMode      = input.string("EMA bearish", "HTF short mod", group=g_htf, options=["EMA bearish", "CE bearish"])
+useMTFEMAAlignment = input.bool(true, "MTF: grafik + HTF EMA aynı yön (long: ikisi boga; short: ikisi ayi)", group=g_htf)
+
+
+g3 = "🟡 Momentum & Filtre"
+rsiLen         = input.int(14,    "RSI Period", group=g3, minval=7, maxval=21)
+useRSI         = input.bool(true, "RSI Momentum", group=g3)
+useVolSpike    = input.bool(true, "Volume Spike", group=g3)
+volLen         = input.int(20,    "Volume SMA", group=g3, minval=10, maxval=50)
+volTrendMult   = input.float(1.0, "Trend Volume Eşiği (x)", group=g3, step=0.1, minval=0.1, maxval=3.0)
+volChopMult    = input.float(1.3, "Chop Volume Eşiği (x)", group=g3, step=0.1, minval=0.1, maxval=3.0)
+useCandle      = input.bool(false,"Candle Pattern", group=g3)
+useATRFilter   = input.bool(true, "ATR Volatilite Filtresi", group=g3)
+atrFilterLen   = input.int(50,    "ATR Filtre SMA", group=g3, minval=10, maxval=100)
+atrTrendMult   = input.float(0.6, "Trend ATR Min (x)", group=g3, step=0.1, minval=0.1, maxval=2.0)
+atrChopMult    = input.float(0.8, "Chop ATR Min (x)", group=g3, step=0.1, minval=0.1, maxval=2.0)
+
+
+g3b = "🟠 Early Breakout Modu"
+useBreakout      = input.bool(true, "Breakout Entry Aktif", group=g3b)
+breakoutLen      = input.int(10,    "Breakout Lookback", group=g3b, minval=5, maxval=50)
+breakoutVolMult  = input.float(0.8, "Breakout Volume Min (x)", group=g3b, step=0.1, minval=0.1, maxval=3.0)
+requireEMASlope  = input.bool(true, "EMA Slope Zorunlu", group=g3b)
+
+g3c = "🟣 Short Optimizasyon & Profit Lock (long ile ortak anahtarlar)"
+useShortOpt      = input.bool(true,  "Short Tarafı Optimize Et", group=g3c)
+shortRsiMax      = input.float(45.0, "Short RSI Max", group=g3c, step=1.0, minval=35.0, maxval=60.0)
+shortAdxMin      = input.float(18.0, "Short ADX Min", group=g3c, step=1.0, minval=5.0, maxval=40.0)
+requireMinusDI   = input.bool(true,  "Short İçin -DI > +DI", group=g3c)
+useProfitLock    = input.bool(true,  "Soft Profit Lock (long)", group=g3c)
+profitLockATR    = input.float(2.0,  "Profit Lock Tetik ATR (long)", group=g3c, step=0.25, minval=0.5, maxval=6.0)
+profitLockBuffer = input.float(0.7,  "Profit Lock Buffer ATR (long)", group=g3c, step=0.1, minval=0.1, maxval=3.0)
+
+
+g4 = "📌 1H — Risk & ATR"
+riskPct      = input.float(2.0, "Risk %", group=g4, step=0.5, minval=0.5, maxval=5.0)
+leverage     = input.int(10,     "Kaldıraç", group=g4, minval=1, maxval=20)
+atrLen       = input.int(15,     "ATR Period", group=g4, minval=5, maxval=30)
+slMult       = input.float(1.5,  "SL ATR Mult", group=g4, step=0.1, minval=0.3, maxval=3.0)
+
+
+g4b = "🔴 3-Tier TP — LONG"
+tp1RR        = input.float(2.25, "TP1 R:R", group=g4b, step=0.25, minval=0.5, maxval=6.0)
+tp1Pct       = input.int(25,     "TP1 Qty %", group=g4b, minval=10, maxval=80)
+tp2RR        = input.float(4.0,  "TP2 R:R", group=g4b, step=0.5, minval=1.0, maxval=10.0)
+tp2Pct       = input.int(35,     "TP2 Qty %", group=g4b, minval=10, maxval=60)
+useBE        = input.bool(true,  "TP1 → Breakeven", group=g4b)
+useTrail     = input.bool(true,  "Trailing Stop", group=g4b)
+trailMult    = input.float(1.6,  "Trail ATR Mult (long)", group=g4b, step=0.1, minval=0.5, maxval=5.0)
+useTimeExit  = input.bool(true,  "Zaman Çıkışı", group=g4b)
+maxBars      = input.int(25,     "Max Bar (long)", group=g4b, minval=5, maxval=120)
+cooldownBars = input.int(4,      "Cooldown (çıkış sonrası bar)", group=g4b, minval=0, maxval=10)
+qtyStep      = input.float(0.001,"Qty Step", group=g4b, step=0.001, minval=0.001)
+minQty       = input.float(0.001,"Min Qty", group=g4b, step=0.001, minval=0.001)
+minNotional  = input.float(5.0,  "Min Notional $", group=g4b, step=1.0, minval=1.0)
+
+
+g4s = "🔴 SHORT — ayrı çıkış (squeeze için sıkılaştırılabilir)"
+useSeparateShortExits = input.bool(true, "Short için ayrı TP/trail/zaman/profit lock", group=g4s)
+tp1RR_S        = input.float(1.75, "TP1 R:R (short)", group=g4s, step=0.25, minval=0.5, maxval=6.0)
+tp2RR_S        = input.float(3.0,  "TP2 R:R (short)", group=g4s, step=0.5, minval=1.0, maxval=10.0)
+trailMult_S    = input.float(1.4,  "Trail ATR Mult (short)", group=g4s, step=0.1, minval=0.5, maxval=5.0)
+maxBars_S      = input.int(18,     "Max Bar (short)", group=g4s, minval=5, maxval=120)
+useProfitLockS = input.bool(true,  "Soft Profit Lock (short)", group=g4s)
+profitLockATR_S    = input.float(1.5, "Profit Lock Tetik ATR (short)", group=g4s, step=0.25, minval=0.5, maxval=6.0)
+profitLockBuffer_S = input.float(0.5, "Profit Lock Buffer ATR (short)", group=g4s, step=0.1, minval=0.1, maxval=3.0)
+
+
+g5 = "⚪ Görsel"
+showLabels         = input.bool(false, "Etiketler (kapalı: sadece L/S üçgenleri, kota yok)", group=g5)
+maxSignalLabelBars = input.int(120, "Etiket sadece son N bar (0=tümü, kota tasarrufu)", group=g5, minval=0, maxval=2000)
+showSLTPPlots      = input.bool(false, "SL/TP çizgileri (kapalı: grafik sade, kırık çizgi kayması azalır)", group=g5)
+showTable          = input.bool(true,  "Tablo", group=g5)
+webhookSym         = input.string("BTCUSDT", "Webhook", group=g5)
+
+// Profil / 1H CE ölçeği (girdi sonrası)
+is1Hchart = timeframe.period == "60"
+is2Hchart = timeframe.period == "120"
+p1H = tradingProfile == "1H — sıkı (kâr odaklı)" or (tradingProfile == "Özel" and autoTFProfile and is1Hchart)
+p2H = tradingProfile == "2H — dengeli" or (tradingProfile == "Özel" and autoTFProfile and is2Hchart)
+pCustom = tradingProfile == "Özel" and not p1H and not p2H
+ceLenEff = autoScaleCEFor1H and is1Hchart ? int(math.min(ceLen + 1, 40)) : ceLen
+ceMultEff = autoScaleCEFor1H and is1Hchart ? math.min(ceMult + 0.25, 5.0) : ceMult
+
+eff_entriesOnlyInTrend = pCustom ? entriesOnlyInTrend : p1H ? true : p2H ? false : entriesOnlyInTrend
+eff_useMinAdxAll = pCustom ? useMinAdxAll : p1H ? true : p2H ? false : useMinAdxAll
+eff_minAdxAll = pCustom ? minAdxAll : p1H ? 21.0 : minAdxAll
+eff_minBarsBetweenEntries = pCustom ? minBarsBetweenEntries : p1H ? 7 : p2H ? 4 : minBarsBetweenEntries
+eff_disableBreakoutInChop = pCustom ? disableBreakoutInChop : (p1H or p2H ? true : disableBreakoutInChop)
+
+// ─────────────────────────────────────────────
+// REAL PRICES (HA grafik güvenliği)
+// ─────────────────────────────────────────────
+realClose = request.security(syminfo.tickerid, timeframe.period, close, barmerge.gaps_off, barmerge.lookahead_off)
+realHigh  = request.security(syminfo.tickerid, timeframe.period, high,  barmerge.gaps_off, barmerge.lookahead_off)
+realLow   = request.security(syminfo.tickerid, timeframe.period, low,   barmerge.gaps_off, barmerge.lookahead_off)
+
+// ─────────────────────────────────────────────
+// HTF CE yönü (CE bearish modu için)
+// ─────────────────────────────────────────────
+htf_ce_dir() =>
+    _ceATR = ta.atr(ceLenEff)
+    _hh = ta.highest(high, ceLenEff)
+    _ll = ta.lowest(low, ceLenEff)
+    _chandLong = _hh - _ceATR * ceMultEff
+    _chandShort = _ll + _ceATR * ceMultEff
+    var int d = 0
+    if close > _chandShort[1]
+        d := 1
+    if close < _chandLong[1]
+        d := -1
+    d
+
+htfClose   = request.security(syminfo.tickerid, htfTimeframe, close, barmerge.gaps_off, barmerge.lookahead_off)
+htfEmaVal  = request.security(syminfo.tickerid, htfTimeframe, ta.ema(close, emaLen), barmerge.gaps_off, barmerge.lookahead_off)
+ceDirHTF   = request.security(syminfo.tickerid, htfTimeframe, htf_ce_dir(), barmerge.gaps_off, barmerge.lookahead_off)
+
+htfEmaBearish = htfClose < htfEmaVal
+htfCEBearish  = ceDirHTF == -1
+htfShortRaw   = htfShortMode == "EMA bearish" ? htfEmaBearish : htfCEBearish
+shortHTF_OK   = not useHTFShortFilter or htfShortRaw
+
+htfEmaBullish = htfClose > htfEmaVal
+htfCEBullish  = ceDirHTF == 1
+htfLongRaw    = htfLongMode == "EMA bullish" ? htfEmaBullish : htfCEBullish
+longHTF_OK    = not useHTFLongFilter or htfLongRaw
+
+// ─────────────────────────────────────────────
+// CORE INDICATORS
+// ─────────────────────────────────────────────
+atrNow      = ta.atr(atrLen)
+ceATR       = ta.atr(ceLenEff)
+highestHigh = ta.highest(high, ceLenEff)
+lowestLow   = ta.lowest(low, ceLenEff)
+chandLong   = highestHigh - ceATR * ceMultEff
+chandShort  = lowestLow   + ceATR * ceMultEff
+
+var int ceDir = 0
+if close > chandShort[1]
+    ceDir := 1
+if close < chandLong[1]
+    ceDir := -1
+
+ceBuySignal  = ceDir == 1 and ceDir[1] != 1
+ceSellSignal = ceDir == -1 and ceDir[1] != -1
+ceValue      = ceDir == 1 ? chandLong : chandShort
+
+emaTrend = ta.ema(close, emaLen)
+emaSlope = emaTrend - emaTrend[1]
+aboveEMA = close > emaTrend
+belowEMA = close < emaTrend
+mtfEmaLongOK = not useMTFEMAAlignment or (aboveEMA and htfEmaBullish)
+mtfEmaShortOK = not useMTFEMAAlignment or (belowEMA and htfEmaBearish)
+emaOK_L  = useEMAFilter ? aboveEMA : true
+emaOK_S  = useEMAFilter ? belowEMA : true
+slopeOK_L = requireEMASlope ? emaSlope >= 0 : true
+slopeOK_S = requireEMASlope ? emaSlope <= 0 : true
+
+longEMA_OK  = useEMAFilter ? (longConfirmSlope ? (aboveEMA and slopeOK_L) : aboveEMA) : true
+shortEMA_OK = useEMAFilter ? (shortConfirmSlope ? (belowEMA and slopeOK_S) : belowEMA) : true
+
+[diPlus, diMinus, adxVal] = ta.dmi(adxLen, adxLen)
+isTrendMode = adxVal >= adxTrendMode
+isChopMode  = adxVal < adxChopMode
+adxOK       = useADX ? adxVal >= adxMinTrend : true
+adxFloorOK  = not eff_useMinAdxAll or adxVal >= eff_minAdxAll
+regimeEntryOK = not eff_entriesOnlyInTrend or isTrendMode
+breakoutChopOK = not eff_disableBreakoutInChop or not isChopMode
+
+longDI_OK  = requirePlusDI_Long ? diPlus > diMinus : true
+shortAdxOK = useShortOpt ? (useADX ? adxVal >= math.max(adxMinTrend, shortAdxMin) : true) : adxOK
+shortDI_OK = useShortOpt ? (requireMinusDI ? diMinus > diPlus : true) : true
+
+var int barsSinceCEFlip = 0
+if ceDir != ceDir[1]
+    barsSinceCEFlip := 0
+else
+    barsSinceCEFlip += 1
+
+var int prevDirBars = 0
+if ceDir != ceDir[1]
+    prevDirBars := barsSinceCEFlip[1]
+
+ceDurationOK = prevDirBars >= ceMinBars or (relaxCeDurationEarlyBars and bar_index < 50)
+
+rsiVal      = ta.rsi(close, rsiLen)
+rsiBullish  = useRSI ? rsiVal > 45 and rsiVal < 85 : true
+rsiBearishBase = useRSI ? rsiVal < 55 and rsiVal > 15 : true
+rsiBearish  = useShortOpt ? (useRSI ? rsiVal < shortRsiMax and rsiVal > 15 : true) : rsiBearishBase
+
+volSMA          = ta.sma(volume, volLen)
+activeVolMult   = isTrendMode ? volTrendMult : volChopMult
+volSpike        = useVolSpike ? volume > volSMA * activeVolMult : true
+breakoutVolOK   = volume > volSMA * breakoutVolMult
+
+atrAvg          = ta.sma(atrNow, atrFilterLen)
+activeAtrMult   = isTrendMode ? atrTrendMult : atrChopMult
+atrHighEnough   = useATRFilter ? atrNow > atrAvg * activeAtrMult : true
+
+bodySize    = math.abs(close - open)
+totalRange  = high - low
+upperWick   = high - math.max(close, open)
+lowerWick   = math.min(close, open) - low
+bullEngulf  = useCandle ? (close > open and close[1] < open[1] and close > open[1] and open < close[1] and bodySize > bodySize[1]) : true
+bearEngulf  = useCandle ? (close < open and close[1] > open[1] and close < open[1] and open > close[1] and bodySize > bodySize[1]) : true
+bullPin     = useCandle ? (lowerWick > bodySize * 2 and lowerWick > totalRange * 0.6 and close > open) : false
+bearPin     = useCandle ? (upperWick > bodySize * 2 and upperWick > totalRange * 0.6 and close < open) : false
+candleOK_L  = not useCandle or bullEngulf or bullPin or close > open
+candleOK_S  = not useCandle or bearEngulf or bearPin or close < open
+
+// ─────────────────────────────────────────────
+// COOLDOWN
+// ─────────────────────────────────────────────
+var int lastExitBar = 0
+posJustClosed = strategy.position_size == 0 and strategy.position_size[1] != 0
+if posJustClosed
+    lastExitBar := bar_index
+barsSinceExit = bar_index - lastExitBar
+cooldownOK    = barsSinceExit > cooldownBars or lastExitBar == 0
+
+var int lastEntryBar = na
+minBarsBetweenOK = na(lastEntryBar) or (bar_index - lastEntryBar >= eff_minBarsBetweenEntries)
+
+// ─────────────────────────────────────────────
+// ENTRY LOGIC
+// ─────────────────────────────────────────────
+confirmLong  = ceBuySignal  and longEMA_OK and rsiBullish and volSpike and candleOK_L and atrHighEnough and adxOK and adxFloorOK and longDI_OK and ceDurationOK and barstate.isconfirmed
+confirmShort = ceSellSignal and shortEMA_OK and rsiBearish and volSpike and candleOK_S and atrHighEnough and shortAdxOK and adxFloorOK and shortDI_OK and ceDurationOK and barstate.isconfirmed
+
+hhBreak = ta.highest(high, breakoutLen)[1]
+llBreak = ta.lowest(low, breakoutLen)[1]
+
+breakoutLongCore  = useBreakout and close > hhBreak and aboveEMA and slopeOK_L and rsiBullish and breakoutVolOK and atrHighEnough and adxOK and adxFloorOK and longDI_OK and barstate.isconfirmed
+breakoutShortCore = useBreakout and close < llBreak and belowEMA and slopeOK_S and rsiBearish and breakoutVolOK and atrHighEnough and shortAdxOK and adxFloorOK and shortDI_OK and barstate.isconfirmed
+
+breakoutLong  = breakoutLongCore  and ceDir == 1
+breakoutShort = breakoutShortCore and ceDir == -1
+
+breakoutLongGated  = breakoutLong and breakoutChopOK
+breakoutShortGated = breakoutShort and breakoutChopOK
+
+longSignalRaw  = regimeEntryOK and (confirmLong or breakoutLongGated)
+shortSignalRaw = regimeEntryOK and (confirmShort or breakoutShortGated)
+
+longSignal  = longSignalRaw and longHTF_OK and mtfEmaLongOK
+shortSignal = shortSignalRaw and shortHTF_OK and mtfEmaShortOK
+
+// ─────────────────────────────────────────────
+// SHORT RR / çıkış parametreleri (birleşik)
+// ─────────────────────────────────────────────
+eff_tp1RR_S = useSeparateShortExits ? tp1RR_S : tp1RR
+eff_tp2RR_S = useSeparateShortExits ? tp2RR_S : tp2RR
+eff_trailMult_S = useSeparateShortExits ? trailMult_S : trailMult
+eff_maxBars_S = useSeparateShortExits ? maxBars_S : maxBars
+eff_usePL_S = useSeparateShortExits ? useProfitLockS : useProfitLock
+eff_plATR_S = useSeparateShortExits ? profitLockATR_S : profitLockATR
+eff_plBuf_S = useSeparateShortExits ? profitLockBuffer_S : profitLockBuffer
+
+// ─────────────────────────────────────────────
+// POSITION SIZING
+// ─────────────────────────────────────────────
+slDistL = atrNow * slMult
+slDistS = atrNow * slMult
+
+riskAmount  = strategy.equity * riskPct / 100
+rawQtyL     = slDistL > 0 ? riskAmount / slDistL : 0
+rawQtyS     = slDistS > 0 ? riskAmount / slDistS : 0
+maxQtyByLev = realClose > 0 ? (strategy.equity * leverage) / realClose : 0
+
+steppedQtyL = math.floor(math.min(rawQtyL, maxQtyByLev) / qtyStep) * qtyStep
+steppedQtyS = math.floor(math.min(rawQtyS, maxQtyByLev) / qtyStep) * qtyStep
+notionalL   = steppedQtyL * realClose
+notionalS   = steppedQtyS * realClose
+
+qtyOK_L = steppedQtyL >= minQty and notionalL >= minNotional
+qtyOK_S = steppedQtyS >= minQty and notionalS >= minNotional
+
+longCond  = longSignal  and qtyOK_L and cooldownOK and strategy.position_size <= 0 and minBarsBetweenOK
+shortCond = shortSignal and qtyOK_S and cooldownOK and strategy.position_size >= 0 and minBarsBetweenOK
+
+if longCond or shortCond
+    lastEntryBar := bar_index
+
+// ─────────────────────────────────────────────
+// SL / TP LEVELS
+// ─────────────────────────────────────────────
+var float slL  = na
+var float tp1L = na
+var float tp2L = na
+var float slS  = na
+var float tp1S = na
+var float tp2S = na
+
+if longCond
+    slL  := realClose - slDistL
+    tp1L := realClose + slDistL * tp1RR
+    tp2L := realClose + slDistL * tp2RR
+
+if shortCond
+    slS  := realClose + slDistS
+    tp1S := realClose - slDistS * eff_tp1RR_S
+    tp2S := realClose - slDistS * eff_tp2RR_S
+
+if strategy.position_size == 0 and not longCond and not shortCond
+    slL  := na
+    tp1L := na
+    tp2L := na
+    slS  := na
+    tp1S := na
+    tp2S := na
+
+// ─────────────────────────────────────────────
+// 3-TIER EXIT MANAGEMENT
+// ─────────────────────────────────────────────
+var int   exitTierL = 0
+var int   exitTierS = 0
+var int   entryBarL = 0
+var int   entryBarS = 0
+var float entryQtyL = 0.0
+var float entryQtyS = 0.0
+
+if longCond
+    exitTierL := 0
+    exitTierS := 0
+    entryBarL := bar_index
+    entryQtyL := steppedQtyL
+
+if shortCond
+    exitTierL := 0
+    exitTierS := 0
+    entryBarS := bar_index
+    entryQtyS := steppedQtyS
+
+if strategy.position_size > 0 and strategy.position_size[1] > 0 and entryQtyL > 0
+    remainPct = (strategy.position_size / entryQtyL) * 100
+    if remainPct < (100 - tp1Pct + 5) and exitTierL == 0
+        exitTierL := 1
+    if remainPct < (100 - tp1Pct - tp2Pct + 5) and exitTierL == 1
+        exitTierL := 2
+
+if strategy.position_size < 0 and strategy.position_size[1] < 0 and entryQtyS > 0
+    remainPctS = (math.abs(strategy.position_size) / entryQtyS) * 100
+    if remainPctS < (100 - tp1Pct + 5) and exitTierS == 0
+        exitTierS := 1
+    if remainPctS < (100 - tp1Pct - tp2Pct + 5) and exitTierS == 1
+        exitTierS := 2
+
+if exitTierL >= 1 and useBE and strategy.position_size > 0
+    slL := math.max(nz(slL), strategy.position_avg_price)
+if exitTierS >= 1 and useBE and strategy.position_size < 0
+    slS := math.min(nz(slS), strategy.position_avg_price)
+
+if useProfitLock and strategy.position_size > 0 and realClose - strategy.position_avg_price >= atrNow * profitLockATR
+    slL := math.max(nz(slL), strategy.position_avg_price + atrNow * profitLockBuffer)
+if eff_usePL_S and strategy.position_size < 0 and strategy.position_avg_price - realClose >= atrNow * eff_plATR_S
+    slS := math.min(nz(slS), strategy.position_avg_price - atrNow * eff_plBuf_S)
+
+trailOffsetL = atrNow * trailMult
+trailTicksL  = math.round(trailOffsetL / syminfo.mintick)
+trailOffsetS = atrNow * eff_trailMult_S
+trailTicksS  = math.round(trailOffsetS / syminfo.mintick)
+
+barsInL = strategy.position_size > 0 ? bar_index - entryBarL : 0
+barsInS = strategy.position_size < 0 ? bar_index - entryBarS : 0
+
+// ─────────────────────────────────────────────
+// ORDERS
+// ─────────────────────────────────────────────
+if longCond
+    strategy.entry("LONG", strategy.long, qty=steppedQtyL)
+if shortCond
+    strategy.entry("SHORT", strategy.short, qty=steppedQtyS)
+
+if strategy.position_size > 0
+    if exitTierL == 0
+        strategy.exit("L-TP1", "LONG", limit=tp1L, stop=slL, qty_percent=tp1Pct, comment="TP1 " + str.tostring(tp1Pct) + "%")
+    else if exitTierL == 1
+        strategy.exit("L-TP2", "LONG", limit=tp2L, stop=slL, qty_percent=tp2Pct, comment="TP2 " + str.tostring(tp2Pct) + "%")
+    else if useTrail
+        strategy.exit("L-TRAIL", "LONG", trail_price=tp2L, trail_offset=trailTicksL, stop=slL, comment="Trail")
+    else
+        strategy.exit("L-REST", "LONG", stop=slL, comment="SL")
+
+if strategy.position_size < 0
+    if exitTierS == 0
+        strategy.exit("S-TP1", "SHORT", limit=tp1S, stop=slS, qty_percent=tp1Pct, comment="TP1 " + str.tostring(tp1Pct) + "%")
+    else if exitTierS == 1
+        strategy.exit("S-TP2", "SHORT", limit=tp2S, stop=slS, qty_percent=tp2Pct, comment="TP2 " + str.tostring(tp2Pct) + "%")
+    else if useTrail
+        strategy.exit("S-TRAIL", "SHORT", trail_price=tp2S, trail_offset=trailTicksS, stop=slS, comment="Trail")
+    else
+        strategy.exit("S-REST", "SHORT", stop=slS, comment="SL")
+
+if useTimeExit and strategy.position_size > 0 and barsInL >= maxBars and strategy.openprofit <= 0
+    strategy.close("LONG", comment="TimeExit")
+    exitTierL := 0
+if useTimeExit and strategy.position_size < 0 and barsInS >= eff_maxBars_S and strategy.openprofit <= 0
+    strategy.close("SHORT", comment="TimeExit")
+    exitTierS := 0
+
+if strategy.position_size > 0 and ceDir == -1
+    strategy.close("LONG", comment="CE Exit")
+    exitTierL := 0
+if strategy.position_size < 0 and ceDir == 1
+    strategy.close("SHORT", comment="CE Exit")
+    exitTierS := 0
+
+// ─────────────────────────────────────────────
+// WEBHOOK
+// ─────────────────────────────────────────────
+buildWH(_s, _qty) =>
+    _sl  = _s == "long" ? str.tostring(math.round(slL, 2)) : str.tostring(math.round(slS, 2))
+    _tp1 = _s == "long" ? str.tostring(math.round(tp1L, 2)) : str.tostring(math.round(tp1S, 2))
+    '{"source":"apex_v16_1_mtf","symbol":"' + webhookSym + '","side":"' + _s + '","entry":' + str.tostring(math.round(realClose, 2)) + ',"sl":' + _sl + ',"tp1":' + _tp1 + ',"qty":' + str.tostring(math.round(_qty, 4)) + '}'
+
+if longCond
+    alert(buildWH("long", steppedQtyL), alert.freq_once_per_bar_close)
+if shortCond
+    alert(buildWH("short", steppedQtyS), alert.freq_once_per_bar_close)
+
+// ─────────────────────────────────────────────
+// VISUALS
+// ─────────────────────────────────────────────
+ceColor = ceDir == 1 ? color.new(color.green, 20) : color.new(color.red, 20)
+plot(ceValue, "Chandelier", color=ceColor, linewidth=2, style=plot.style_linebr)
+plot(emaTrend, "EMA", color=color.new(color.orange, 40), linewidth=2)
+
+plot(showSLTPPlots and strategy.position_size > 0 ? slL : na,  "SL Long",  color=color.new(color.red, 0), linewidth=1, style=plot.style_linebr)
+plot(showSLTPPlots and strategy.position_size > 0 ? tp1L : na, "TP1 Long", color=color.new(color.lime, 0), linewidth=1, style=plot.style_linebr)
+plot(showSLTPPlots and strategy.position_size > 0 ? tp2L : na, "TP2 Long", color=color.new(color.green, 30), linewidth=1, style=plot.style_linebr)
+plot(showSLTPPlots and strategy.position_size < 0 ? slS : na,  "SL Short", color=color.new(color.red, 0), linewidth=1, style=plot.style_linebr)
+plot(showSLTPPlots and strategy.position_size < 0 ? tp1S : na, "TP1 Short", color=color.new(color.lime, 0), linewidth=1, style=plot.style_linebr)
+plot(showSLTPPlots and strategy.position_size < 0 ? tp2S : na, "TP2 Short", color=color.new(color.green, 30), linewidth=1, style=plot.style_linebr)
+
+plotshape(longCond,  "BUY",  shape.triangleup,   location.belowbar, color.new(color.lime, 0), size=size.small, text="L")
+plotshape(shortCond, "SELL", shape.triangledown, location.abovebar, color.new(color.red, 0),  size=size.small, text="S")
+
+barcolor(strategy.position_size > 0 ? color.new(color.green, 75) : strategy.position_size < 0 ? color.new(color.red, 75) : na)
+bgcolor(isTrendMode ? color.new(color.green, 96) : isChopMode ? color.new(color.red, 96) : color.new(color.blue, 97), title="Regime BG")
+
+labelsInRange = maxSignalLabelBars == 0 or bar_index >= last_bar_index - maxSignalLabelBars
+
+if showLabels and longCond and labelsInRange
+    lKind = breakoutLong ? "BO" : "CE"
+    label.new(time, realLow - atrNow * 0.5, "▲ " + lKind + " L", xloc=xloc.bar_time, style=label.style_label_up, color=color.new(color.green, 15), textcolor=color.white, size=size.tiny)
+
+if showLabels and shortCond and labelsInRange
+    sKind = breakoutShort ? "BO" : "CE"
+    label.new(time, realHigh + atrNow * 0.5, "▼ " + sKind + " S", xloc=xloc.bar_time, style=label.style_label_down, color=color.new(color.red, 15), textcolor=color.white, size=size.tiny)
+
+// ─────────────────────────────────────────────
+// INFO TABLE
+// ─────────────────────────────────────────────
+if showTable and barstate.islast
+    var table t = table.new(position.top_right, 2, 15, border_width=1, border_color=color.gray, frame_color=color.gray, frame_width=1)
+    cG  = color.new(color.gray, 60)
+    cGn = color.new(color.green, 60)
+    cRd = color.new(color.red, 60)
+    cWt = color.white
+    regimeStr = isTrendMode ? "TREND" : isChopMode ? "CHOP" : "NEUTRAL"
+    signalStr = longCond ? (breakoutLong ? "▲ BO LONG" : "▲ CE LONG") : shortCond ? (breakoutShort ? "▼ BO SHORT" : "▼ CE SHORT") : "— Bekle"
+    tierShow = strategy.position_size > 0 ? exitTierL : strategy.position_size < 0 ? exitTierS : 0
+    tierStr = tierShow == 0 ? "Entry" : tierShow == 1 ? "TP1 OK" : "TP2 OK"
+    eqPct = ((strategy.equity - 1000) / 1000) * 100
+    qShow = strategy.position_size != 0 ? str.tostring(math.round(math.abs(strategy.position_size), 4)) : "—"
+    bShow = strategy.position_size > 0 ? barsInL : strategy.position_size < 0 ? barsInS : 0
+    maxBarShow = strategy.position_size > 0 ? maxBars : strategy.position_size < 0 ? eff_maxBars_S : maxBars
+    htfStr = not useHTFShortFilter ? "Kapalı" : (htfShortMode == "EMA bearish" ? (htfEmaBearish ? "OK ayı" : "Blok") : (htfCEBearish ? "OK CE-" : "Blok"))
+    htfLongStr = not useHTFLongFilter ? "Kapalı" : (htfLongMode == "EMA bullish" ? (htfEmaBullish ? "OK boga" : "Blok") : (htfCEBullish ? "OK CE+" : "Blok"))
+
+    r = 0
+    table.cell(t, 0, r, "APEX v16.1", bgcolor=color.new(color.blue, 20), text_color=cWt)
+    table.cell(t, 1, r, "MTF + TF profil", bgcolor=color.new(color.blue, 20), text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "Profil", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, tradingProfile, bgcolor=cG, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "MTF EMA", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, useMTFEMAAlignment ? "Aktif" : "Kapalı", bgcolor=useMTFEMAAlignment ? cGn : cG, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "TF auto", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, autoTFProfile and tradingProfile == "Özel" ? (is1Hchart ? "1H sıkı" : is2Hchart ? "2H dengeli" : "manuel") : "—", bgcolor=cG, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "HTF long", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, htfLongStr, bgcolor=useHTFLongFilter ? (htfLongRaw ? cGn : cRd) : cG, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "HTF short", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, htfStr, bgcolor=useHTFShortFilter ? (htfShortRaw ? cGn : cRd) : cG, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "Rejim", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, regimeStr, bgcolor=isTrendMode ? cGn : isChopMode ? cRd : cG, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "CE Dir", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, ceDir == 1 ? "LONG" : "SHORT", bgcolor=ceDir == 1 ? cGn : cRd, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "EMA", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, aboveEMA ? "Above" : "Below", bgcolor=aboveEMA ? cGn : cRd, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "ADX", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, str.tostring(math.round(adxVal, 1)), bgcolor=adxVal >= adxTrendMode ? cGn : adxVal < adxChopMode ? cRd : cG, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "RSI", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, str.tostring(math.round(rsiVal, 0)), bgcolor=rsiVal > 70 ? cRd : rsiVal < 30 ? cGn : cG, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "Tier", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, tierStr, bgcolor=tierShow >= 1 ? cGn : cG, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "Equity", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, "$" + str.tostring(math.round(strategy.equity, 0)) + " (" + str.tostring(math.round(eqPct, 0)) + "%)", bgcolor=strategy.equity >= 1000 ? cGn : cRd, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "Signal", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, signalStr, bgcolor=longCond ? cGn : shortCond ? cRd : cG, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "Qty", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, qShow, bgcolor=cG, text_color=cWt)
+    r += 1
+    table.cell(t, 0, r, "Bars", bgcolor=cG, text_color=cWt)
+    table.cell(t, 1, r, str.tostring(bShow) + "/" + str.tostring(maxBarShow), bgcolor=bShow >= maxBarShow ? color.new(color.orange, 60) : cG, text_color=cWt)

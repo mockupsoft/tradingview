@@ -1,0 +1,24 @@
+/**
+ * Stable machine codes for RejectedSignal.code (analytics / AI layer).
+ */
+export const RejectionCode = {
+  // APEX / general
+  HTF_LONG_BLOCK: "HTF_LONG_BLOCK",
+  HTF_SHORT_BLOCK: "HTF_SHORT_BLOCK",
+  MTF_EMA_BLOCK_LONG: "MTF_EMA_BLOCK_LONG",
+  MTF_EMA_BLOCK_SHORT: "MTF_EMA_BLOCK_SHORT",
+  QTY_MIN: "QTY_MIN",
+  COOLDOWN: "COOLDOWN",
+  MIN_BARS_BETWEEN: "MIN_BARS_BETWEEN",
+  INSUFFICIENT_CASH_LONG: "INSUFFICIENT_CASH_LONG",
+  INSUFFICIENT_CASH_SHORT: "INSUFFICIENT_CASH_SHORT",
+  // simple_ema
+  ZERO_QTY: "ZERO_QTY",
+  INSUFFICIENT_CASH: "INSUFFICIENT_CASH",
+  INSUFFICIENT_CASH_COMMISSION: "INSUFFICIENT_CASH_COMMISSION",
+  ALREADY_IN_LONG: "ALREADY_IN_LONG",
+  ALREADY_IN_SHORT: "ALREADY_IN_SHORT",
+} as const;
+
+export type RejectionCodeValue =
+  (typeof RejectionCode)[keyof typeof RejectionCode];

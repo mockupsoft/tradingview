@@ -1,0 +1,34 @@
+---
+description: Trade repo yapısı — portal, veri, motorlar, sözleşme
+alwaysApply: true
+---
+
+# Trade — repo özeti
+
+## Kök dizin
+
+- **`*.pine`** — TradingView kaynak (ör. `APEX_Regime_Strategy_v16.pine`). Pine için ayrı kural: `pine-script-v6.mdc`.
+- **`portal/`** — Next.js 15 uygulaması: backtest, SQLite koşu geçmişi, TV embed, karşılaştırma.
+
+## Portal mimarisi
+
+| Alan | Görev |
+|------|--------|
+| `lib/binance.ts` | Spot klines: 1h (~720 bar), apex için 4h |
+| `lib/data-quality.ts` | Gap/duplicate kontrolü |
+| `lib/barsSnapshot.ts` | Serileştirme; apex `{ candles1h, candles4h }`, hash buna göre |
+| `lib/run-service.ts` | `executeRun`: motor seçimi, snapshot + strategy_version, motor çağrısı |
+| `lib/db.ts` | SQLite şema: `strategy_versions`, `data_snapshots`, `runs` |
+| `lib/constants.ts` | `ENGINE_VERSION` — motor davranışı değişince bump |
+| `lib/types.ts` | `StrategyConfig`, `Candle`, sonuç tipleri — yeni parametre buradan |
+
+## Motor seçimi (`resolveStrategyConfig`)
+
+- `engine: "simple_ema_v1"` **veya** `config.type === "simple_ema_v1"` → referans EMA motoru (`lib/engine/simpleEma`).
+- Aksi halde **`apex_v16`** (`lib/engine/apexV16/`), varsayılan `defaultApexV16Config()`.
+- Apex koşularında 4h zorunlu; `strictDataQuality` iken h1/h4 kalitesi kötüyse koşu reddedilir (`422`, `quality: { h1, h4? }`).
+
+## Değişiklik disiplini
+
+- Strateji parametresi ekleme: `types.ts` → `defaultApexV16Config()` / `defaultSimpleEmaConfig()` → gerekirse `validation.ts` (şu an `config` için `z.any()`).
+- TV ile **birebir parity hedeflenmez**; apex portunda farkları kod yorumu veya PR açıklamasında belirt.

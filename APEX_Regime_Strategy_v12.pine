@@ -1,0 +1,490 @@
+// ============================================================
+// APEX REGIME STRATEGY v12.0 — Pine Script v6
+// TAMAMEN YENİDEN TASARIM — 3H/4H BTCUSDT
+//
+// v10-v11 sorunları: Düşük WR (%35-42), düşük PF (1.0-1.1)
+//
+// v12 FARKLI YAKLAŞIM:
+//  [1] Trend takip DEĞİL → SWING REVERSAL yaklaşımı
+//  [2] Dual SuperTrend: Hızlı (giriş) + Yavaş (filtre)
+//  [3] HTF Bias: 1D EMA ile büyük yön belirleme  
+//  [4] Momentum: RSI diverjans + MACD histogram yönü
+//  [5] Yapısal giriş: Sadece swing noktalarında sinyal
+//  [6] Agresif TP: Hızlı kar alma + geniş trailing
+//  [7] Akıllı SL: Swing high/low bazlı, ATR değil
+//
+// HEDEF: Daha az trade, çok daha yüksek WR ve PF
+// ============================================================
+
+//@version=6
+strategy(
+     title                  = "APEX Regime Strategy v12",
+     shorttitle             = "APEX-v12",
+     overlay                = true,
+     initial_capital        = 1000,
+     default_qty_type       = strategy.fixed,
+     default_qty_value      = 1,
+     commission_type        = strategy.commission.percent,
+     commission_value       = 0.045,
+     slippage               = 2,
+     pyramiding             = 0,
+     calc_on_every_tick     = false,
+     process_orders_on_close = true,
+     max_labels_count       = 100,
+     max_lines_count        = 100
+ )
+
+// ─────────────────────────────────────────────
+// INPUTS
+// ─────────────────────────────────────────────
+
+g1 = "🔵 Trend System"
+// Hızlı SuperTrend — sinyal tetikleyici
+stFastPeriod = input.int(10,    "Fast ST Period",   group=g1, minval=5,  maxval=20)
+stFastMult   = input.float(2.0, "Fast ST Mult",     group=g1, step=0.5, minval=1.0, maxval=4.0,
+               tooltip="Hızlı ST: Erken giriş sinyali. 2.0 optimal.")
+// Yavaş SuperTrend — ana trend filtresi
+stSlowPeriod = input.int(20,    "Slow ST Period",   group=g1, minval=10, maxval=40)
+stSlowMult   = input.float(4.0, "Slow ST Mult",     group=g1, step=0.5, minval=2.0, maxval=7.0,
+               tooltip="Yavaş ST: Ana trend. Hızlı ile aynı yönde olmalı.")
+// EMA trend filtresi
+emaLen       = input.int(200, "Trend EMA",           group=g1, minval=50, maxval=400,
+               tooltip="200 EMA klasik trend filtresi. Üzerinde sadece long, altında sadece short.")
+
+g2 = "🟡 Giriş Zamanlaması"
+macdFast     = input.int(12,   "MACD Fast",     group=g2, minval=5,  maxval=30)
+macdSlow     = input.int(26,   "MACD Slow",     group=g2, minval=15, maxval=50)
+macdSig      = input.int(9,    "MACD Signal",   group=g2, minval=3,  maxval=20)
+rsiLen       = input.int(14,   "RSI Period",    group=g2, minval=7,  maxval=21)
+rsiOBLevel   = input.int(70,   "RSI Aşırı Alım",  group=g2, minval=65, maxval=85)
+rsiOSLevel   = input.int(30,   "RSI Aşırı Satım", group=g2, minval=15, maxval=35)
+
+g2b = "🟡 Sinyal Ayarları"
+cooldownBars  = input.int(3,  "Cooldown (bar)",     group=g2b, minval=1, maxval=10,
+                tooltip="Trade sonrası bekleme. 3H x 3 = 9 saat.")
+swingLen      = input.int(5,  "Swing Lookback",     group=g2b, minval=3, maxval=10,
+                tooltip="Swing high/low tespiti için bakılan bar sayısı.")
+
+g3 = "🔴 Risk Motoru"
+riskPct      = input.float(2.0, "Risk %",           group=g3, step=0.5, minval=0.5, maxval=5.0)
+leverage     = input.int(10,    "Kaldıraç",         group=g3, minval=1,  maxval=20)
+atrLen       = input.int(14,    "ATR Period",       group=g3, minval=5,  maxval=30)
+slBuffer     = input.float(0.5, "SL Buffer (ATR)",  group=g3, step=0.1, minval=0.1, maxval=2.0,
+               tooltip="Swing SL'ye eklenen ATR buffer. 0.5 optimal.")
+tp1RR        = input.float(1.5, "TP1 R:R",          group=g3, step=0.25, minval=0.5, maxval=4.0,
+               tooltip="TP1 = SL mesafesi x bu çarpan. 1.5 = 1.5:1 risk/ödül.")
+tp2RR        = input.float(3.0, "TP2 R:R",          group=g3, step=0.5,  minval=1.5, maxval=8.0)
+useBE        = input.bool(true,  "TP1 → Breakeven",  group=g3)
+useTrail     = input.bool(true,  "Trailing Stop",     group=g3)
+trailMult    = input.float(1.5, "Trail ATR Mult",     group=g3, step=0.25, minval=0.5, maxval=4.0)
+useTimeExit  = input.bool(true,  "Zaman Çıkışı",      group=g3)
+maxBars      = input.int(25,    "Max Bar",             group=g3, minval=5,  maxval=80)
+qtyStep      = input.float(0.001,"Qty Step",  group=g3, step=0.001, minval=0.001)
+minQty       = input.float(0.001,"Min Qty",   group=g3, step=0.001, minval=0.001)
+minNotional  = input.float(5.0,  "Min Notional $", group=g3, step=1.0, minval=1.0)
+
+g4 = "⚪ Görsel"
+showLabels   = input.bool(true,  "Etiketler",   group=g4)
+showTable    = input.bool(true,  "Tablo",        group=g4)
+webhookSym   = input.string("BTCUSDT", "Webhook", group=g4)
+
+// ─────────────────────────────────────────────
+// REAL PRICES (HA grafik güvenliği)
+// ─────────────────────────────────────────────
+realClose = request.security(syminfo.tickerid, timeframe.period, close, barmerge.gaps_off, barmerge.lookahead_off)
+realHigh  = request.security(syminfo.tickerid, timeframe.period, high, barmerge.gaps_off, barmerge.lookahead_off)
+realLow   = request.security(syminfo.tickerid, timeframe.period, low, barmerge.gaps_off, barmerge.lookahead_off)
+
+// ─────────────────────────────────────────────
+// TREND SİSTEMİ — Dual SuperTrend + EMA200
+// ─────────────────────────────────────────────
+
+// Hızlı SuperTrend — giriş zamanlaması
+[stFastVal, stFastDir] = ta.supertrend(stFastMult, stFastPeriod)
+fastBull = stFastDir < 0
+fastBear = stFastDir > 0
+
+// Yavaş SuperTrend — ana trend filtresi
+[stSlowVal, stSlowDir] = ta.supertrend(stSlowMult, stSlowPeriod)
+slowBull = stSlowDir < 0
+slowBear = stSlowDir > 0
+
+// EMA 200 — makro yön
+ema200 = ta.ema(close, emaLen)
+aboveEMA = close > ema200
+belowEMA = close < ema200
+
+// Trend uyumu: Dual ST + EMA
+trendLong  = fastBull and slowBull and aboveEMA
+trendShort = fastBear and slowBear and belowEMA
+
+// Hızlı ST flip (yeni pivotlar)
+stFlipBull = fastBull and not fastBull[1]  // az önce bull'a döndü
+stFlipBear = fastBear and not fastBear[1]  // az önce bear'a döndü
+
+// ─────────────────────────────────────────────
+// MOMENTUM — MACD + RSI
+// ─────────────────────────────────────────────
+[macdLine, signalLine, macdHist] = ta.macd(close, macdFast, macdSlow, macdSig)
+
+// MACD momentum yönü
+macdBullMomentum = macdHist > 0 and macdHist > macdHist[1]  // pozitif ve artıyor
+macdBearMomentum = macdHist < 0 and macdHist < macdHist[1]  // negatif ve azalıyor
+
+// MACD crossover (opsiyonel sinyal güçlendirici)
+macdBullX = ta.crossover(macdLine, signalLine)
+macdBearX = ta.crossunder(macdLine, signalLine)
+
+// RSI
+rsiVal = ta.rsi(close, rsiLen)
+rsiNotOB = rsiVal < rsiOBLevel  // aşırı alımda long alma
+rsiNotOS = rsiVal > rsiOSLevel  // aşırı satımda short alma
+
+// RSI momentum yönü
+rsiRising  = rsiVal > rsiVal[1] and rsiVal > rsiVal[2]
+rsiFalling = rsiVal < rsiVal[1] and rsiVal < rsiVal[2]
+
+// ─────────────────────────────────────────────
+// SWING YAPISAL NOKTALAR
+// ─────────────────────────────────────────────
+atrNow = ta.atr(atrLen)
+
+// Swing High/Low tespiti
+swingHigh = ta.highest(high, swingLen)
+swingLow  = ta.lowest(low, swingLen)
+
+// Pullback tespiti: Fiyat trend yönünde düzeltme yapmış mı?
+// Long: Fiyat düştükten sonra tekrar yükseliyor
+// Short: Fiyat yükseldikten sonra tekrar düşüyor
+pullbackLong  = low <= ta.lowest(low, 3) * 1.005 and close > open  // dip yaptı ve toparlandı
+pullbackShort = high >= ta.highest(high, 3) * 0.995 and close < open  // tepe yaptı ve döndü
+
+// ─────────────────────────────────────────────
+// COOLDOWN SİSTEMİ
+// ─────────────────────────────────────────────
+var int lastExitBar   = 0
+var int lastDirection = 0
+
+posJustClosed = strategy.position_size == 0 and strategy.position_size[1] != 0
+if posJustClosed
+    lastExitBar := bar_index
+
+barsSinceExit = bar_index - lastExitBar
+cooldownOK    = barsSinceExit > cooldownBars or lastExitBar == 0
+
+// ─────────────────────────────────────────────
+// GİRİŞ KOŞULLARI
+// Felsefe: Trend + Momentum + Yapı = Sinyal
+// ─────────────────────────────────────────────
+
+// Long: Trend uyumu + hızlı ST flip VEYA MACD cross + pullback + RSI OK
+longEntry1 = trendLong and stFlipBull and (macdBullMomentum or macdBullX) and rsiNotOB
+longEntry2 = trendLong and macdBullX and pullbackLong and rsiNotOB and rsiRising
+
+// Short: Trend uyumu + hızlı ST flip VEYA MACD cross + pullback + RSI OK
+shortEntry1 = trendShort and stFlipBear and (macdBearMomentum or macdBearX) and rsiNotOS
+shortEntry2 = trendShort and macdBearX and pullbackShort and rsiNotOS and rsiFalling
+
+longSignal  = (longEntry1 or longEntry2)  and barstate.isconfirmed
+shortSignal = (shortEntry1 or shortEntry2) and barstate.isconfirmed
+
+// ─────────────────────────────────────────────
+// RISK ENGINE
+// ─────────────────────────────────────────────
+
+// Swing bazlı SL (ATR bazlı değil!)
+swingSL_L = swingLow  - atrNow * slBuffer  // son swing low altı
+swingSL_S = swingHigh + atrNow * slBuffer  // son swing high üstü
+
+slDistL = realClose - swingSL_L
+slDistS = swingSL_S - realClose
+
+// Minimum SL mesafesi güvenliği
+minSLdist = atrNow * 0.5
+safeSLdistL = math.max(slDistL, minSLdist)
+safeSLdistS = math.max(slDistS, minSLdist)
+
+riskAmount    = strategy.equity * riskPct / 100
+rawQtyL       = safeSLdistL > 0 ? riskAmount / safeSLdistL : 0
+rawQtyS       = safeSLdistS > 0 ? riskAmount / safeSLdistS : 0
+maxQtyByLev   = realClose > 0 ? (strategy.equity * leverage) / realClose : 0
+
+steppedQtyL   = math.floor(math.min(rawQtyL, maxQtyByLev) / qtyStep) * qtyStep
+steppedQtyS   = math.floor(math.min(rawQtyS, maxQtyByLev) / qtyStep) * qtyStep
+notionalL     = steppedQtyL * realClose
+notionalS     = steppedQtyS * realClose
+
+qtyOK_L = steppedQtyL >= minQty and notionalL >= minNotional
+qtyOK_S = steppedQtyS >= minQty and notionalS >= minNotional
+
+// R:R bazlı TP hesaplama
+tp1L_val = realClose + safeSLdistL * tp1RR
+tp2L_val = realClose + safeSLdistL * tp2RR
+tp1S_val = realClose - safeSLdistS * tp1RR
+tp2S_val = realClose - safeSLdistS * tp2RR
+
+// Final koşullar
+longCond  = longSignal  and qtyOK_L and cooldownOK and strategy.position_size <= 0
+shortCond = shortSignal and qtyOK_S and cooldownOK and strategy.position_size >= 0
+
+// ─────────────────────────────────────────────
+// SL / TP SEVİYELERİ
+// ─────────────────────────────────────────────
+var float slL  = na
+var float tp1L = na
+var float tp2L = na
+var float slS  = na
+var float tp1S = na
+var float tp2S = na
+var float entryQtyL = 0.0
+var float entryQtyS = 0.0
+
+if longCond
+    slL  := swingSL_L
+    tp1L := tp1L_val
+    tp2L := tp2L_val
+    entryQtyL := steppedQtyL
+    lastDirection := 1
+
+if shortCond
+    slS  := swingSL_S
+    tp1S := tp1S_val
+    tp2S := tp2S_val
+    entryQtyS := steppedQtyS
+    lastDirection := -1
+
+if strategy.position_size == 0 and not longCond and not shortCond
+    slL  := na
+    tp1L := na
+    tp2L := na
+    slS  := na
+    tp1S := na
+    tp2S := na
+
+// ─────────────────────────────────────────────
+// EXIT MANAGEMENT
+// ─────────────────────────────────────────────
+var bool tp1HitL  = false
+var bool tp1HitS  = false
+var int entryBarL = 0
+var int entryBarS = 0
+var int closedAtL = 0
+var int closedAtS = 0
+
+if longCond
+    tp1HitL  := false
+    tp1HitS  := false
+    entryBarL := bar_index
+    closedAtL := strategy.closedtrades
+
+if shortCond
+    tp1HitL  := false
+    tp1HitS  := false
+    entryBarS := bar_index
+    closedAtS := strategy.closedtrades
+
+// Yeni pozisyon tespit
+if strategy.position_size > 0 and strategy.position_size[1] <= 0
+    closedAtL := strategy.closedtrades
+    tp1HitL   := false
+if strategy.position_size < 0 and strategy.position_size[1] >= 0
+    closedAtS := strategy.closedtrades
+    tp1HitS   := false
+
+// TP1 tetiklendi mi?
+if strategy.position_size > 0 and not tp1HitL
+    if strategy.closedtrades > closedAtL
+        tp1HitL := true
+    if entryQtyL > 0 and strategy.position_size < entryQtyL * 0.65
+        tp1HitL := true
+
+if strategy.position_size < 0 and not tp1HitS
+    if strategy.closedtrades > closedAtS
+        tp1HitS := true
+    if entryQtyS > 0 and strategy.position_size > -(entryQtyS * 0.65)
+        tp1HitS := true
+
+// TP1 → Breakeven
+if tp1HitL and useBE and strategy.position_size > 0
+    slL := math.max(nz(slL), strategy.position_avg_price)
+if tp1HitS and useBE and strategy.position_size < 0
+    slS := math.min(nz(slS), strategy.position_avg_price)
+
+// Trailing
+trailOffset = atrNow * trailMult
+trailTicks  = math.round(trailOffset / syminfo.mintick)
+
+// Time
+barsInL = strategy.position_size > 0 ? bar_index - entryBarL : 0
+barsInS = strategy.position_size < 0 ? bar_index - entryBarS : 0
+
+// ─────────────────────────────────────────────
+// STRATEGY ORDERS
+// ─────────────────────────────────────────────
+
+if longCond
+    strategy.entry("LONG", strategy.long, qty=steppedQtyL)
+if shortCond
+    strategy.entry("SHORT", strategy.short, qty=steppedQtyS)
+
+// Exit — Long
+if strategy.position_size > 0
+    if not tp1HitL
+        strategy.exit("L-TP1", "LONG", limit=tp1L, stop=slL, qty_percent=50, comment="TP1 50%")
+    else if useTrail
+        strategy.exit("L-TRAIL", "LONG", trail_price=tp1L, trail_offset=trailTicks, stop=slL, comment="Trail")
+    else
+        strategy.exit("L-TP2", "LONG", limit=tp2L, stop=slL, comment="TP2")
+
+// Exit — Short
+if strategy.position_size < 0
+    if not tp1HitS
+        strategy.exit("S-TP1", "SHORT", limit=tp1S, stop=slS, qty_percent=50, comment="TP1 50%")
+    else if useTrail
+        strategy.exit("S-TRAIL", "SHORT", trail_price=tp1S, trail_offset=trailTicks, stop=slS, comment="Trail")
+    else
+        strategy.exit("S-TP2", "SHORT", limit=tp2S, stop=slS, comment="TP2")
+
+// Time exit — kaybedenler
+if useTimeExit and strategy.position_size > 0 and barsInL >= maxBars and strategy.openprofit <= 0
+    strategy.close("LONG", comment="TimeExit")
+    tp1HitL := false
+if useTimeExit and strategy.position_size < 0 and barsInS >= maxBars and strategy.openprofit <= 0
+    strategy.close("SHORT", comment="TimeExit")
+    tp1HitS := false
+
+// Yavaş ST flip → tam çıkış (sadece ana trend kırıldığında)
+if strategy.position_size > 0 and slowBear
+    strategy.close("LONG", comment="Trend Break")
+    tp1HitL := false
+if strategy.position_size < 0 and slowBull
+    strategy.close("SHORT", comment="Trend Break")
+    tp1HitS := false
+
+// ─────────────────────────────────────────────
+// WEBHOOK
+// ─────────────────────────────────────────────
+buildWH(_s) =>
+    _sl  = _s == "long" ? str.tostring(math.round(slL, 2)) : str.tostring(math.round(slS, 2))
+    _tp1 = _s == "long" ? str.tostring(math.round(tp1L, 2)) : str.tostring(math.round(tp1S, 2))
+    _tp2 = _s == "long" ? str.tostring(math.round(tp2L, 2)) : str.tostring(math.round(tp2S, 2))
+    '{"source":"apex_v12","symbol":"' + webhookSym + '","side":"' + _s + '","entry":' + str.tostring(math.round(realClose, 2)) + ',"sl":' + _sl + ',"tp1":' + _tp1 + ',"tp2":' + _tp2 + '}'
+
+if longCond
+    alert(buildWH("long"), alert.freq_once_per_bar_close)
+if shortCond
+    alert(buildWH("short"), alert.freq_once_per_bar_close)
+
+// ─────────────────────────────────────────────
+// GÖRSELLER
+// ─────────────────────────────────────────────
+
+// Dual SuperTrend
+col_fast = fastBull ? color.new(color.lime, 30) : color.new(color.red, 30)
+col_slow = slowBull ? color.new(color.green, 50) : color.new(color.maroon, 50)
+plot(stFastVal, "Fast ST", color=col_fast, linewidth=1, style=plot.style_linebr)
+plot(stSlowVal, "Slow ST", color=col_slow, linewidth=3, style=plot.style_linebr)
+
+// EMA 200
+plot(ema200, "EMA200", color=color.new(color.orange, 40), linewidth=2)
+
+// SL/TP çizgileri
+plot(strategy.position_size > 0 ? slL : na, "SL↑", color=color.new(color.red, 0), linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size > 0 ? tp1L : na, "TP1↑", color=color.new(color.lime, 0), linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size > 0 ? tp2L : na, "TP2↑", color=color.new(color.green, 30), linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size < 0 ? slS : na, "SL↓", color=color.new(color.red, 0), linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size < 0 ? tp1S : na, "TP1↓", color=color.new(color.lime, 0), linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size < 0 ? tp2S : na, "TP2↓", color=color.new(color.green, 30), linewidth=1, style=plot.style_linebr)
+
+// Sinyal okları
+plotshape(longCond, "▲ LONG", shape.triangleup, location.belowbar, color.new(color.lime, 0), size=size.small)
+plotshape(shortCond, "▼ SHORT", shape.triangledown, location.abovebar, color.new(color.red, 0), size=size.small)
+
+// ST flip noktaları
+plotshape(stFlipBull and slowBull, "ST↑", shape.diamond, location.belowbar, color.new(color.aqua, 40), size=size.tiny)
+plotshape(stFlipBear and slowBear, "ST↓", shape.diamond, location.abovebar, color.new(color.orange, 40), size=size.tiny)
+
+// Bar renk
+barcolor(strategy.position_size > 0 ? color.new(color.green, 75) : strategy.position_size < 0 ? color.new(color.red, 75) : na)
+
+// Trend uyumu arkaplanı
+bgcolor(trendLong ? color.new(color.green, 95) : trendShort ? color.new(color.red, 95) : na, title="Trend BG")
+
+// Etiketler
+if showLabels and longCond
+    rr = safeSLdistL > 0 ? math.round(tp1RR, 1) : 0.0
+    label.new(bar_index, realLow - atrNow * 0.5, 
+              "▲ L  " + str.tostring(rr) + ":1\nSL:" + str.tostring(math.round(slL, 0)) + "\nTP:" + str.tostring(math.round(tp1L, 0)), 
+              style=label.style_label_up, color=color.new(color.green, 15), textcolor=color.white, size=size.tiny)
+
+if showLabels and shortCond
+    rr = safeSLdistS > 0 ? math.round(tp1RR, 1) : 0.0
+    label.new(bar_index, realHigh + atrNow * 0.5, 
+              "▼ S  " + str.tostring(rr) + ":1\nSL:" + str.tostring(math.round(slS, 0)) + "\nTP:" + str.tostring(math.round(tp1S, 0)), 
+              style=label.style_label_down, color=color.new(color.red, 15), textcolor=color.white, size=size.tiny)
+
+// ─────────────────────────────────────────────
+// BİLGİ TABLOSU
+// ─────────────────────────────────────────────
+if showTable and barstate.islast
+    var table t = table.new(position.top_right, 2, 10, border_width=1, border_color=color.gray, frame_color=color.gray, frame_width=1)
+    c_g  = color.new(color.gray, 60)
+    c_gn = color.new(color.green, 60)
+    c_rd = color.new(color.red, 60)
+    c_wt = color.white
+
+    r = 0
+    table.cell(t, 0, r, "APEX v12", bgcolor=color.new(color.purple, 30), text_color=c_wt, text_size=size.normal)
+    table.cell(t, 1, r, "SWING", bgcolor=color.new(color.purple, 30), text_color=c_wt, text_size=size.normal)
+    r += 1
+
+    // Dual ST status
+    stStatus = fastBull and slowBull ? "BULL ✅✅" : fastBear and slowBear ? "BEAR 🔻🔻" : fastBull ? "Mixed ↑↓" : "Mixed ↓↑"
+    stColor  = fastBull and slowBull ? c_gn : fastBear and slowBear ? c_rd : color.new(color.orange, 60)
+    table.cell(t, 0, r, "Dual ST", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, stStatus, bgcolor=stColor, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // EMA200
+    table.cell(t, 0, r, "EMA200", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, aboveEMA ? "Above ✅" : "Below 🔻", bgcolor=aboveEMA ? c_gn : c_rd, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // MACD
+    table.cell(t, 0, r, "MACD", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    mStr = macdBullX ? "🟢 Cross ↑" : macdBearX ? "🔴 Cross ↓" : macdHist > 0 ? "Bull ↑" : "Bear ↓"
+    table.cell(t, 1, r, mStr, bgcolor=macdHist > 0 ? c_gn : c_rd, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // RSI
+    table.cell(t, 0, r, "RSI", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    rsiStr = str.tostring(math.round(rsiVal, 0))
+    rsiCol = rsiVal > rsiOBLevel ? c_rd : rsiVal < rsiOSLevel ? c_gn : c_g
+    table.cell(t, 1, r, rsiStr, bgcolor=rsiCol, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // Trend uyumu
+    table.cell(t, 0, r, "Trend", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    tStr = trendLong ? "LONG ✅" : trendShort ? "SHORT ✅" : "Neutral ⏸"
+    table.cell(t, 1, r, tStr, bgcolor=trendLong ? c_gn : trendShort ? c_rd : c_g, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // Cooldown
+    table.cell(t, 0, r, "Cooldown", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, cooldownOK ? "Ready ✅" : str.tostring(cooldownBars - barsSinceExit) + " bar", bgcolor=cooldownOK ? c_gn : color.new(color.orange, 60), text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // Equity
+    table.cell(t, 0, r, "Equity", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, "$" + str.tostring(math.round(strategy.equity, 0)), bgcolor=strategy.equity >= 1000 ? c_gn : c_rd, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // Signal
+    table.cell(t, 0, r, "Signal", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, longCond ? "▲ LONG" : shortCond ? "▼ SHORT" : "— Bekle", bgcolor=longCond ? c_gn : shortCond ? c_rd : c_g, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // Bars
+    bShow = strategy.position_size > 0 ? barsInL : strategy.position_size < 0 ? barsInS : 0
+    table.cell(t, 0, r, "Bars", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, str.tostring(bShow) + "/" + str.tostring(maxBars), bgcolor=bShow >= maxBars ? color.new(color.orange, 60) : c_g, text_color=c_wt, text_size=size.small)

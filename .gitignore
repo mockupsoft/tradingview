@@ -1,0 +1,20 @@
+# Dependencies & build
+**/node_modules/
+**/.next/
+**/out/
+**/dist/
+**/.turbo/
+
+# Env & local data
+.env
+.env.*
+!.env.example
+**/data/*.db
+**/portal/data/*.db
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/

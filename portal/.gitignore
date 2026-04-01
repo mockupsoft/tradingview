@@ -1,0 +1,9 @@
+# local SQLite
+/data/
+*.db
+
+# env
+.env*.local
+
+# CI/CLI üretilen kalibrasyon artefaktı
+/artifacts/

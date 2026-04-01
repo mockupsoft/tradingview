@@ -1,0 +1,484 @@
+{
+  "comparisons": [
+    {
+      "id": "cmp-0",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-1",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-2",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "0694256e-b630-4edb-9307-295ac13958d8",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-3",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-4",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "5b8e55c0-dc2d-436c-95c1-8db77f585b10",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-5",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "0694256e-b630-4edb-9307-295ac13958d8",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-6",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "6b651233-18a3-4d01-9d4b-074b646afca7",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-7",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "5b8e55c0-dc2d-436c-95c1-8db77f585b10",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-8",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "ffed2b19-8812-4aa3-a0a8-9955cc69f274",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-9",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "6b651233-18a3-4d01-9d4b-074b646afca7",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-10",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "a1fe8618-e307-4134-8d1c-b0ff4f14221c",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-11",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "ffed2b19-8812-4aa3-a0a8-9955cc69f274",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-12",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "c0834f03-4b7d-4524-971b-a7f5066436a5",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-13",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "a1fe8618-e307-4134-8d1c-b0ff4f14221c",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-14",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "896ecd1e-e4dc-40a4-9878-664fd2399812",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-15",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "c0834f03-4b7d-4524-971b-a7f5066436a5",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-16",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-17",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "896ecd1e-e4dc-40a4-9878-664fd2399812",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-18",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-19",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-20",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "e7be7b67-59ce-48ac-9c9d-cf98bcad8832",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-21",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "e7be7b67-59ce-48ac-9c9d-cf98bcad8832",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-22",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "e4d01c1b-e176-4c61-abb4-24482636f497",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-23",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "e4d01c1b-e176-4c61-abb4-24482636f497",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-24",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "5964b553-70d9-460e-a761-752f2c116f7a",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-25",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "5964b553-70d9-460e-a761-752f2c116f7a",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-26",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "679aec37-7a1c-4f04-958d-65fb54e60b51",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-27",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "679aec37-7a1c-4f04-958d-65fb54e60b51",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-28",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "b237f87a-172f-4925-847a-4015b816440c",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-29",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "b237f87a-172f-4925-847a-4015b816440c",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-30",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "ce543960-c47a-4b61-b39b-43a9d681ec7d",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-31",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "ce543960-c47a-4b61-b39b-43a9d681ec7d",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-32",
+      "batchA": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "batchB": "175860c5-33c9-4bc1-b910-06c3568e6946",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-33",
+      "batchA": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "batchB": "175860c5-33c9-4bc1-b910-06c3568e6946",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-34",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-35",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-36",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "0694256e-b630-4edb-9307-295ac13958d8",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-37",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-38",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "5b8e55c0-dc2d-436c-95c1-8db77f585b10",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-39",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "0694256e-b630-4edb-9307-295ac13958d8",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-40",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "6b651233-18a3-4d01-9d4b-074b646afca7",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-41",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "5b8e55c0-dc2d-436c-95c1-8db77f585b10",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-42",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "ffed2b19-8812-4aa3-a0a8-9955cc69f274",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-43",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "6b651233-18a3-4d01-9d4b-074b646afca7",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-44",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "a1fe8618-e307-4134-8d1c-b0ff4f14221c",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-45",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "ffed2b19-8812-4aa3-a0a8-9955cc69f274",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-46",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "c0834f03-4b7d-4524-971b-a7f5066436a5",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-47",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "a1fe8618-e307-4134-8d1c-b0ff4f14221c",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-48",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "896ecd1e-e4dc-40a4-9878-664fd2399812",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-49",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "c0834f03-4b7d-4524-971b-a7f5066436a5",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-50",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-51",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "896ecd1e-e4dc-40a4-9878-664fd2399812",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-52",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-53",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "48b8bce0-e46d-4684-a7ed-f9b2e2fadc14",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-54",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "e7be7b67-59ce-48ac-9c9d-cf98bcad8832",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-55",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "e7be7b67-59ce-48ac-9c9d-cf98bcad8832",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-56",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "e4d01c1b-e176-4c61-abb4-24482636f497",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-57",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "e4d01c1b-e176-4c61-abb4-24482636f497",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-58",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "5964b553-70d9-460e-a761-752f2c116f7a",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-59",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "5964b553-70d9-460e-a761-752f2c116f7a",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-60",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "679aec37-7a1c-4f04-958d-65fb54e60b51",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-61",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "679aec37-7a1c-4f04-958d-65fb54e60b51",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-62",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "b237f87a-172f-4925-847a-4015b816440c",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-63",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "b237f87a-172f-4925-847a-4015b816440c",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-64",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "ce543960-c47a-4b61-b39b-43a9d681ec7d",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-65",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "ce543960-c47a-4b61-b39b-43a9d681ec7d",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-66",
+      "batchA": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "batchB": "175860c5-33c9-4bc1-b910-06c3568e6946",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-67",
+      "batchA": "de63a6b7-9199-42d3-9ca1-0e5497548e17",
+      "batchB": "175860c5-33c9-4bc1-b910-06c3568e6946",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-68",
+      "batchA": "0694256e-b630-4edb-9307-295ac13958d8",
+      "batchB": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-69",
+      "batchA": "e7be7b67-59ce-48ac-9c9d-cf98bcad8832",
+      "batchB": "8539bdc3-be21-465e-9fdd-aa526e0168cc",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-70",
+      "batchA": "0694256e-b630-4edb-9307-295ac13958d8",
+      "batchB": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-71",
+      "batchA": "e7be7b67-59ce-48ac-9c9d-cf98bcad8832",
+      "batchB": "464458d0-ca64-4665-8ecd-baa8b17c58d6",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-72",
+      "batchA": "0694256e-b630-4edb-9307-295ac13958d8",
+      "batchB": "5b8e55c0-dc2d-436c-95c1-8db77f585b10",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-73",
+      "batchA": "e7be7b67-59ce-48ac-9c9d-cf98bcad8832",
+      "batchB": "0694256e-b630-4edb-9307-295ac13958d8",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-74",
+      "batchA": "0694256e-b630-4edb-9307-295ac13958d8",
+      "batchB": "6b651233-18a3-4d01-9d4b-074b646afca7",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-75",
+      "batchA": "e7be7b67-59ce-48ac-9c9d-cf98bcad8832",
+      "batchB": "5b8e55c0-dc2d-436c-95c1-8db77f585b10",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-76",
+      "batchA": "0694256e-b630-4edb-9307-295ac13958d8",
+      "batchB": "ffed2b19-8812-4aa3-a0a8-9955cc69f274",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-77",
+      "batchA": "e7be7b67-59ce-48ac-9c9d-cf98bcad8832",
+      "batchB": "6b651233-18a3-4d01-9d4b-074b646afca7",
+      "hindsightOptimal": "deploy_b"
+    },
+    {
+      "id": "cmp-78",
+      "batchA": "0694256e-b630-4edb-9307-295ac13958d8",
+      "batchB": "a1fe8618-e307-4134-8d1c-b0ff4f14221c",
+      "hindsightOptimal": "deploy_a"
+    },
+    {
+      "id": "cmp-79",
+      "batchA": "e7be7b67-59ce-48ac-9c9d-cf98bcad8832",
+      "batchB": "ffed2b19-8812-4aa3-a0a8-9955cc69f274",
+      "hindsightOptimal": "deploy_a"
+    }
+  ]
+}

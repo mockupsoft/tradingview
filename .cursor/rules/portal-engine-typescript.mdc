@@ -1,0 +1,25 @@
+---
+description: Portal backtest motoru — APEX portu, göstergeler, determinizm
+globs: portal/lib/engine/**/*.ts,portal/lib/indicators/**/*.ts
+alwaysApply: false
+---
+
+# Motor ve göstergeler (`portal/lib/engine`, `portal/lib/indicators`)
+
+## Dosya rolleri
+
+- **`indicators/pine.ts`** — TV/Pine’e yakın EMA, RSI, ATR, DMI/ADX, highest/lowest. Yeni gösterge burada; isimler Pine ile hizalı kalsın.
+- **`apexV16/series.ts`** — Önceden hesaplanan seriler: CE (HTF), `alignH4Index`, `computeEffParams` (profil: `pCustom` = `custom && !autoTFProfile`).
+- **`apexV16/config.ts`** — `defaultApexV16Config()` — Pine input varsayılanlarıyla uyumlu tek kaynak.
+- **`apexV16/run.ts`** — Bar döngüsü, giriş/çıkış; Pine’daki sıra ve aynı-bar flip davranışı **yaklaşık**; değişiklikte Pine script ile karşılaştır.
+
+## Kurallar
+
+- Ağır hesabı döngü içinde tekrarlama; serileri `series.ts` veya döngü öncesi tek geçişte üret.
+- `Candle` indeksleri ve HTF hizası: `alignH4Index` ile tutarlı kal; `j < 0` veya warmup altı barlarda sinyal üretme.
+- `simpleEma` — minimal referans; parametreler `SimpleEmaConfig` ile sınırlı.
+- Kısa/long nakit ve komisyon modelini mevcut `run.ts` ile tutarlı değiştir; yarım bırakılmış margin varsayımı ekleme.
+
+## Test
+
+- Anlamlı değişiklikten sonra `cd portal && npm run build`.

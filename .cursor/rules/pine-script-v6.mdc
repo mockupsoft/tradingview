@@ -1,0 +1,74 @@
+---
+description: Pine Script v6 yazımı, strateji kalıpları ve APEX Regime tarzı projeler için rehber
+globs: "**/*.pine"
+alwaysApply: false
+---
+
+# Pine Script v6 — proje kuralları
+
+Bu kurallar `*.pine` dosyalarında geçerlidir. TradingView Pine Script v6 sözdizimi ve güvenilir strateji kalıplarına uy.
+
+## Sürüm ve bildirim
+
+- Her script `//@version=6` ile başlamalı.
+- `strategy(...)` / `indicator(...)` parametrelerini mümkünse isimli ver (`title=`, `overlay=`, `calc_on_every_tick=`, `process_orders_on_close=`).
+
+## Atama: `=` ve `:=`
+
+- Normal seri ifadeler ve ilk atamalar: `=`.
+- **`var` ile tanımlanan** veya barlar arası **durum güncellemesi** gereken yerler: `:=` (ör. flip sayaçları, stop/limit seviyeleri, tier state).
+
+## `var` kullanımı
+
+- Barlar arası hatırlanması gereken state için `var` kullan (yön, son çıkış barı, SL/TP cache, exit tier, tablo referansı).
+- `var` olmadan atanan değişkenler her barda sıfırdan hesaplanır; strateji mantığında bunu bilerek seç.
+
+## Girinti ve bloklar
+
+- Pine blokları **süslü parantez kullanmaz**; `if` / `for` altındaki satırlar girinti ile gösterilir ama dil seviyesinde tek bir üst `if`e bağlıdır.
+- İç içe mantık için gerektiğinde ayrı `if` dalları veya fonksiyon kullan; yanlış girinti ile “sanal blok” varsayma.
+
+## Çoklu dönüş ve fonksiyonlar
+
+- Birden fazla dönüş: `[a, b, c] = ta.dmi(...)` gibi tuple atama.
+- Kullanıcı fonksiyonu: `name(args) =>` — son ifade dönüş değeridir (implicit return).
+
+## `request.security`
+
+- Repaint riskini azaltmak için `barmerge.gaps_off` ve `barmerge.lookahead_off` kullan.
+- Aynı sembol + `timeframe.period` ile grafik zaman diliminde “gerçek” OHLC çekilebilir (ör. Heikin Ashi grafikte gerçek kapanış).
+
+## Strateji davranışı
+
+- Gerçek ticaret/backtest tutarlılığı için sık kullanılan çift: `calc_on_every_tick = false`, `process_orders_on_close = true`.
+- Sinyal üretiminde gerektiğinde `barstate.isconfirmed` kullan (bar kapanmadan emir/sinyal üretme).
+- `pyramiding`, `commission_*`, `slippage` gibi ayarları strateji hedefiyle uyumlu tut.
+
+## `strategy.*` emirleri
+
+- `strategy.entry` ile giriş id’si; `strategy.exit` / `strategy.close` bu id ile veya pozisyon yönüyle tutarlı kullanılmalı.
+- Kısmi çıkış: `qty_percent`, `limit`, `stop`; trailing için `trail_offset` genelde **tick** cinsindendir — `syminfo.mintick` ile uyumlu yuvarla.
+- Çok fazla `label`/`line` için `max_labels_count` / `max_lines_count` ayarla.
+
+## `na` ve güvenli değer
+
+- Çizim veya `math.max`/`math.min` zincirlerinde `na` riski varsa `nz()` kullan.
+
+## Alert
+
+- Tekrarlayan uyarıları sınırlamak için `alert.freq_once_per_bar_close` gibi frekans seçeneklerini uygun kullan.
+
+## Bu repoda: APEX Regime tarzı strateji özeti
+
+- **Chandelier Exit**: ATR bantları ve `ceDir` flip ile yön; onay girişi flip anında filtrelerle.
+- **Breakout**: Lookback kırılımı + filtreler; genelde CE yönünün (`ceDir`) giriş yönüyle uyumlu olması istenir.
+- **Rejim**: ADX ile trend / chop ayrımı; filtre eşikleri rejime göre değişebilir (`volTrendMult` vs `volChopMult` gibi).
+- **Risk**: Equity ve ATR stop mesafesinden pozisyon büyüklüğü; min qty / notional / kaldıraç tavanı kontrolü.
+- **Çıkış**: Çok kademeli TP, breakeven, trailing, zaman çıkışı, rejim/CE ters dönüşte kapatma — mantık `var` state ve `strategy.exit` ile kademeli kurgulanır.
+
+Yeni özellik eklerken mevcut isimlendirme (`confirmLong`, `exitTierL`, `realClose`) ve grup yapısını (`input` `group=`) koru.
+
+## APEX v16
+
+- Short giriş için isteğe bağlı **HTF onayı** (`request.security` ile EMA bearish veya HTF CE yönü); long tarafı serbest bırakılır.
+- **Simetri**: `Legacy (v15)` long CE-onayda eğimsiz; `Balanced` longa da eğim; `+ DMI` long için `+DI > -DI` şartı ekler.

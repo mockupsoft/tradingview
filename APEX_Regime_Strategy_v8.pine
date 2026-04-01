@@ -1,0 +1,692 @@
+// ============================================================
+// APEX REGIME STRATEGY v8.0 — Pine Script v6
+//
+// v7 → v8 MAJOR CHANGES:
+//
+//  [V8-CORE-1] Weighted Score sistemi (eşit ağırlık yerine)
+//              trendAligned  = +2 (en kritik - trend yönüyle uyum)
+//              momentumOK    = +1 (RSI(2) pullback teyidi)
+//              pullbackOK    = +1 (EMA zone)
+//              candleQuality = +1 (gövde + wick)
+//              Max score = 5
+//
+//  [V8-CORE-2] Regime-Aware Entry Logic
+//              TREND rejim   → Trend Continuation logic
+//                              (trend aligned is MANDATORY, min score=4)
+//              RANGE rejim   → disabled (volatility too low)
+//              Vol Spike     → always disabled
+//
+//  [V8-CORE-3] HA dual-price ONLY for signal calcs
+//              request.security ile ayrı hesaplama
+//              Gerçek fiyat grafik üzerinde çalışılıyor (standart chart!)
+//              HA data sadece sinyal hesaplamalarında, emirler realClose ile
+//
+//  [V8-FIX-1] signal alert sadece barstate.isconfirmed → gerçek sinyal
+//  [V8-FIX-2] trailing stop tick fix (syminfo.mintick)
+//  [V8-FIX-3] TP1 sonrası breakeven SL
+//  [V8-FIX-4] Webhook string basit concat ile, str.format'sız
+//
+// MİMARİ (v8):
+//   Layer A — Market Regime Gate     (3 rejim, spike engel)
+//   Layer B — Weighted Entry Score   (max 5, trend aligned=2 zorunlu)
+//   Layer C — Risk/Qty Gate          (lot realism, SL distance)
+//   Layer D — Dynamic Exit           (TP1 breakeven + trailing)
+//
+// ÖNEMLİ: Bu strateji GERÇEK (standart) grafik üzerinde çalıştırılmalıdır.
+// HA grafikte backtest sonuçları güvenilir değildir!
+// ============================================================
+
+//@version=6
+strategy(
+     title                = "APEX Regime Strategy v8.0",
+     shorttitle            = "APEX-RS-v8",
+     overlay               = true,
+     initial_capital       = 1000,
+     default_qty_type      = strategy.fixed,
+     default_qty_value     = 1,
+     commission_type       = strategy.commission.percent,
+     commission_value      = 0.045,
+     slippage              = 2,
+     pyramiding            = 0,
+     calc_on_every_tick    = false,
+     process_orders_on_close = true
+ )
+
+// ─────────────────────────────────────────────
+// INPUTS
+// ─────────────────────────────────────────────
+g1 = "🔵 Layer A — Market Regime"
+adxLen         = input.int(14,    "ADX Periyot",            group=g1, minval=7,   maxval=30)
+adxTrend       = input.int(20,    "Trend Eşiği (ADX ≥)",   group=g1, minval=12,  maxval=50)
+adxWeak        = input.int(14,    "Range / Zayıf (ADX <)", group=g1, minval=8,   maxval=30)
+atrRegLen      = input.int(14,    "ATR Periyot",            group=g1, minval=5,   maxval=30)
+atrHistLen     = input.int(100,   "ATR Tarihsel SMA",       group=g1, minval=50,  maxval=300)
+atrVolHigh     = input.float(1.8, "Spike ATR Eşiği",        group=g1, step=0.1,   minval=1.2, maxval=4.0)
+
+g2 = "🟡 Layer B — Weighted Entry Score"
+emaLen         = input.int(50,    "EMA Hızlı",              group=g2, minval=10,  maxval=200)
+emaSlowLen     = input.int(200,   "EMA Yavaş",              group=g2, minval=50,  maxval=500)
+rsiLen         = input.int(14,    "RSI(14) Periyot",        group=g2, minval=5,   maxval=30)
+pbATRMult      = input.float(1.5, "Pullback Zone (ATR x)",  group=g2, step=0.1,   minval=0.3, maxval=4.0)
+rsi2Len        = input.int(2,     "RSI(2) Periyot",         group=g2, minval=2,   maxval=5)
+rsi2OS         = input.int(40,    "RSI(2) Oversold",        group=g2, minval=10,  maxval=60)
+rsi2OB         = input.int(60,    "RSI(2) Overbought",      group=g2, minval=40,  maxval=90)
+minBodyPct     = input.float(0.2, "Min Body %",             group=g2, step=0.05,  minval=0.05, maxval=0.8)
+minWickRatio   = input.float(0.1, "Min Wick Ratio",         group=g2, step=0.05,  minval=0.0, maxval=0.5)
+minScoreTrend  = input.int(4,     "Min Score — Trend (max 5)",  group=g2, minval=2, maxval=5)
+useHeikinAshi  = input.bool(true, "HA Sinyal Calc (GERÇEK grafik kullan!)", group=g2)
+
+g3 = "🔴 Layer C — Risk Engine"
+riskPct        = input.float(1.5, "Trade Başı Risk %",      group=g3, step=0.5,   minval=0.5, maxval=5.0)
+leverage       = input.int(10,    "Kaldıraç",               group=g3, minval=1,   maxval=20)
+atrSLMult      = input.float(1.5, "SL ATR Çarpanı",        group=g3, step=0.25,  minval=0.5, maxval=5.0)
+tp1ATRMult     = input.float(2.0, "TP1 ATR Çarpanı (%50)", group=g3, step=0.25,  minval=1.0, maxval=8.0)
+tp2ATRMult     = input.float(3.5, "TP2 ATR Çarpanı (%50)", group=g3, step=0.5,   minval=2.0, maxval=12.0)
+useTrailing    = input.bool(true,  "Trailing Stop (TP1 sonrası)", group=g3)
+trailATRMult   = input.float(1.0, "Trailing ATR Çarpanı",   group=g3, step=0.25,  minval=0.25, maxval=3.0)
+useBEAfterTP1  = input.bool(true,  "TP1→SL Breakeven",      group=g3)
+qtyStep        = input.float(0.001,"Qty Step",              group=g3, step=0.001, minval=0.001, maxval=1.0)
+minQty         = input.float(0.001,"Min Qty",               group=g3, step=0.001, minval=0.001, maxval=1.0)
+minNotional    = input.float(5.0,  "Min Notional ($)",       group=g3, step=1.0,   minval=1.0, maxval=1000.0)
+
+g4 = "⚪ Görsel / Webhook"
+showLabels     = input.bool(true,  "Sinyal Etiketleri",     group=g4)
+showTable      = input.bool(true,  "Bilgi Tablosu",         group=g4)
+showDebug      = input.bool(false, "Debug Panel",            group=g4)
+webhookSymbol  = input.string("BTCUSDT", "Webhook Sembol",   group=g4)
+
+// ─────────────────────────────────────────────
+// [V8-CORE-3] Heikin Ashi dual-price
+// HA sadece sinyal hesaplamada kullanılır
+// Emirler GERÇEK fiyatla yapılır
+// ─────────────────────────────────────────────
+haClose = useHeikinAshi ? request.security(ticker.heikinashi(syminfo.tickerid), timeframe.period, close, lookahead=barmerge.lookahead_off) : close
+haOpen  = useHeikinAshi ? request.security(ticker.heikinashi(syminfo.tickerid), timeframe.period, open,  lookahead=barmerge.lookahead_off) : open
+haHigh  = useHeikinAshi ? request.security(ticker.heikinashi(syminfo.tickerid), timeframe.period, high,  lookahead=barmerge.lookahead_off) : high
+haLow   = useHeikinAshi ? request.security(ticker.heikinashi(syminfo.tickerid), timeframe.period, low,   lookahead=barmerge.lookahead_off) : low
+
+// Gerçek fiyatlar → emirler, SL/TP, position sizing
+realClose = close
+realHigh  = high
+realLow   = low
+
+// ─────────────────────────────────────────────
+// LAYER A — MARKET REGIME GATE
+// ─────────────────────────────────────────────
+atrNow   = ta.atr(atrRegLen)
+atrHist  = ta.sma(atrNow, atrHistLen)
+atrRatio = atrNow / atrHist
+
+[diPlus, diMinus, adxVal] = ta.dmi(adxLen, adxLen)
+emaF = ta.ema(haClose, emaLen)
+emaS = ta.ema(haClose, emaSlowLen)
+
+isTrending = adxVal >= adxTrend
+isWeak     = adxVal < adxWeak
+isVolSpike = atrRatio >= atrVolHigh
+
+// Bull/Bear bias — fiyat + EMA hiyerarşi + DI
+isBullBias = haClose > emaF and emaF > emaS and diPlus > diMinus
+isBearBias = haClose < emaF and emaF < emaS and diMinus > diPlus
+
+regimeTrBull = isTrending and isBullBias and not isVolSpike
+regimeTrBear = isTrending and isBearBias and not isVolSpike
+regimeRange  = isWeak     and not isVolSpike
+regimeSpike  = isVolSpike
+
+allowLong  = regimeTrBull
+allowShort = regimeTrBear
+
+var string regimeStr = "NEUTRAL"
+if regimeTrBull
+    regimeStr := "TREND BULL"
+else if regimeTrBear
+    regimeStr := "TREND BEAR"
+else if regimeSpike
+    regimeStr := "VOL SPIKE"
+else if regimeRange
+    regimeStr := "RANGE"
+else
+    regimeStr := "NEUTRAL"
+
+// ─────────────────────────────────────────────
+// LAYER B — WEIGHTED ENTRY SCORE
+// [V8-CORE-1] Ağırlıklı puanlama, max=5
+// [V8-CORE-2] Trend-context aware
+// ─────────────────────────────────────────────
+rsi14    = ta.rsi(haClose, rsiLen)
+rsi2     = ta.rsi(haClose, rsi2Len)
+diSpread = diPlus - diMinus
+atrEntry = ta.atr(atrRegLen)
+
+pbZoneLow  = emaF - atrEntry * pbATRMult
+pbZoneHigh = emaF + atrEntry * pbATRMult
+inPBZone   = haClose >= pbZoneLow and haClose <= pbZoneHigh
+
+barRange   = haHigh - haLow
+barBody    = math.abs(haClose - haOpen)
+bodyRatio  = barRange > 0 ? barBody / barRange : 0.0
+closeLocation = barRange > 0 ? (haClose - haLow) / barRange : 0.5
+wickLow    = barRange > 0 ? (math.min(haOpen, haClose) - haLow)  / barRange : 0.0
+wickHigh   = barRange > 0 ? (haHigh - math.max(haOpen, haClose)) / barRange : 0.0
+
+goodBody       = bodyRatio >= minBodyPct
+goodWickLong   = wickLow  >= minWickRatio and closeLocation >= 0.5
+goodWickShort  = wickHigh >= minWickRatio and closeLocation <= 0.5
+candleQualLong = goodBody and goodWickLong    ? 1 : 0
+candleQualShort= goodBody and goodWickShort   ? 1 : 0
+
+// [V8-CORE-2] TREND REJİMİNDE — Continuation Logic
+// Trend yönüyle uyum (trendAligned) = +2 AĞIRLIK (en kritik)
+// Trend'de pullback entry: fiyat EMA'ya yakın, RSI(2) pullback
+trendAlignedLong  = haClose > emaF and rsi14 >= 45  // Trend yönü + momentum
+trendAlignedShort = haClose < emaF and rsi14 <= 55
+
+// RSI(2) pullback teyidi = +1
+rsi2ScoreLong  = rsi2 <= rsi2OS ? 1 : 0
+rsi2ScoreShort = rsi2 >= rsi2OB ? 1 : 0
+
+// Pullback zone = +1
+pbScoreLong  = inPBZone ? 1 : 0
+pbScoreShort = inPBZone ? 1 : 0
+
+// Toplam ağırlıklı score:
+// trendAligned=2, pullback=1, rsi2=1, candleQual=1 → max=5
+scoreLong  = (trendAlignedLong  ? 2 : 0) + pbScoreLong  + rsi2ScoreLong  + candleQualLong
+scoreShort = (trendAlignedShort ? 2 : 0) + pbScoreShort + rsi2ScoreShort + candleQualShort
+
+// [V8-CORE-2] Trend rejiminde TREND ALIGNED ZORUNLU
+// score >= minScoreTrend (default:4) VE trendAligned mandatory
+entryLong  = allowLong  and trendAlignedLong  and scoreLong  >= minScoreTrend
+entryShort = allowShort and trendAlignedShort and scoreShort >= minScoreTrend
+
+// ─────────────────────────────────────────────
+// HAM GİRİŞ KOŞULLARI
+// ─────────────────────────────────────────────
+longCondRaw  = entryLong  and barstate.isconfirmed
+shortCondRaw = entryShort and barstate.isconfirmed
+
+// ─────────────────────────────────────────────
+// LAYER C — RISK ENGINE
+// ─────────────────────────────────────────────
+riskAmount  = strategy.equity * riskPct / 100
+slDistance  = atrEntry * atrSLMult
+slPct       = slDistance / realClose
+
+rawQty          = riskAmount / slDistance
+maxQtyByLev     = (strategy.equity * leverage) / realClose
+rawQtyLimited   = math.min(rawQty, maxQtyByLev)
+steppedQty      = math.floor(rawQtyLimited / qtyStep) * qtyStep
+notionalValue   = steppedQty * realClose
+qtyOK           = steppedQty >= minQty and notionalValue >= minNotional
+safeQty         = qtyOK ? steppedQty : 0.0
+
+minSLpct   = 100.0 / leverage * 0.25
+slTooClose = slPct * 100 < minSLpct
+
+// Nihai koşullar
+longCond  = longCondRaw  and not slTooClose and qtyOK
+shortCond = shortCondRaw and not slTooClose and qtyOK
+
+// ─────────────────────────────────────────────
+// SL/TP SEVİYELERİ — SIDE-SPECIFIC STATE
+// ─────────────────────────────────────────────
+var float slLevelL  = na
+var float tp1LevelL = na
+var float tp2LevelL = na
+var float slLevelS  = na
+var float tp1LevelS = na
+var float tp2LevelS = na
+var float atrL      = na
+var float atrS      = na
+
+if longCond and strategy.position_size <= 0
+    atrL      := atrEntry
+    slLevelL  := realClose - slDistance
+    tp1LevelL := realClose + atrL * tp1ATRMult
+    tp2LevelL := realClose + atrL * tp2ATRMult
+
+if shortCond and strategy.position_size >= 0
+    atrS      := atrEntry
+    slLevelS  := realClose + slDistance
+    tp1LevelS := realClose - atrS * tp1ATRMult
+    tp2LevelS := realClose - atrS * tp2ATRMult
+
+if strategy.position_size == 0 and not longCond and not shortCond
+    slLevelL  := na
+    tp1LevelL := na
+    tp2LevelL := na
+    slLevelS  := na
+    tp1LevelS := na
+    tp2LevelS := na
+    atrL      := na
+    atrS      := na
+
+// ─────────────────────────────────────────────
+// LAYER D — DYNAMIC EXIT
+// ─────────────────────────────────────────────
+var bool  tp1HitLong          = false
+var bool  tp1HitShort         = false
+var float posAtEntryLong      = 0.0
+var float posAtEntryShort     = 0.0
+var int   closedAtEntryLong   = 0
+var int   closedAtEntryShort  = 0
+var string pendingRegime      = ""
+var string activeRegime       = ""
+var int   activeBaseline      = 0
+
+if longCond and strategy.position_size <= 0
+    pendingRegime       := regimeStr
+    tp1HitLong          := false
+    tp1HitShort         := false
+    posAtEntryLong      := safeQty
+    posAtEntryShort     := 0.0
+    closedAtEntryLong   := strategy.closedtrades
+
+if shortCond and strategy.position_size >= 0
+    pendingRegime       := regimeStr
+    tp1HitLong          := false
+    tp1HitShort         := false
+    posAtEntryShort     := safeQty
+    posAtEntryLong      := 0.0
+    closedAtEntryShort  := strategy.closedtrades
+
+newLongPos  = strategy.position_size > 0 and strategy.position_size[1] <= 0
+newShortPos = strategy.position_size < 0 and strategy.position_size[1] >= 0
+
+if newLongPos
+    activeRegime     := pendingRegime
+    activeBaseline   := strategy.closedtrades
+    closedAtEntryLong := strategy.closedtrades
+    tp1HitLong       := false
+
+if newShortPos
+    activeRegime      := pendingRegime
+    activeBaseline    := strategy.closedtrades
+    closedAtEntryShort := strategy.closedtrades
+    tp1HitShort       := false
+
+longPartialDone  = strategy.position_size > 0 and strategy.closedtrades > closedAtEntryLong
+shortPartialDone = strategy.position_size < 0 and strategy.closedtrades > closedAtEntryShort
+
+longHalfBySize  = strategy.position_size > 0 and posAtEntryLong  > 0 and strategy.position_size < posAtEntryLong  * 0.75
+shortHalfBySize = strategy.position_size < 0 and posAtEntryShort > 0 and strategy.position_size > -(posAtEntryShort * 0.75)
+
+if (longPartialDone  or longHalfBySize)  and not tp1HitLong
+    tp1HitLong  := true
+if (shortPartialDone or shortHalfBySize) and not tp1HitShort
+    tp1HitShort := true
+
+// [V8-FIX-3] TP1 sonrası SL → breakeven
+if tp1HitLong  and useBEAfterTP1 and strategy.position_size > 0
+    slLevelL := math.max(nz(slLevelL), strategy.position_avg_price)
+if tp1HitShort and useBEAfterTP1 and strategy.position_size < 0
+    slLevelS := math.min(nz(slLevelS), strategy.position_avg_price)
+
+// [V8-FIX-2] Trail offset tick dönüşümü
+trailOffL     = nz(atrL, atrEntry) * trailATRMult
+trailOffS     = nz(atrS, atrEntry) * trailATRMult
+trailTickL    = math.round(trailOffL / syminfo.mintick)
+trailTickS    = math.round(trailOffS / syminfo.mintick)
+
+// STRATEJİ EMİRLERİ
+if longCond and strategy.position_size <= 0
+    strategy.entry("LONG", strategy.long, qty=safeQty)
+
+if shortCond and strategy.position_size >= 0
+    strategy.entry("SHORT", strategy.short, qty=safeQty)
+
+// Çıkış emirleri
+if strategy.position_size > 0
+    if not tp1HitLong
+        strategy.exit("L-TP1", "LONG",
+                      limit       = tp1LevelL,
+                      stop        = slLevelL,
+                      qty_percent = 50,
+                      comment     = "TP1 50%")
+    else if useTrailing
+        strategy.exit("L-TRAIL", "LONG",
+                      trail_price  = tp1LevelL,
+                      trail_offset = trailTickL,
+                      stop         = slLevelL,
+                      comment      = "Trail")
+    else
+        strategy.exit("L-TP2", "LONG",
+                      limit   = tp2LevelL,
+                      stop    = slLevelL,
+                      comment = "TP2")
+
+if strategy.position_size < 0
+    if not tp1HitShort
+        strategy.exit("S-TP1", "SHORT",
+                      limit       = tp1LevelS,
+                      stop        = slLevelS,
+                      qty_percent = 50,
+                      comment     = "TP1 50%")
+    else if useTrailing
+        strategy.exit("S-TRAIL", "SHORT",
+                      trail_price  = tp1LevelS,
+                      trail_offset = trailTickS,
+                      stop         = slLevelS,
+                      comment      = "Trail")
+    else
+        strategy.exit("S-TP2", "SHORT",
+                      limit   = tp2LevelS,
+                      stop    = slLevelS,
+                      comment = "TP2")
+
+// Rejim kapanışı (trend yön değişimi veya spike)
+if strategy.position_size > 0 and (regimeTrBear or regimeSpike)
+    strategy.close("LONG", comment="Rejim Kapattı")
+    tp1HitLong       := false
+    posAtEntryLong   := 0.0
+    closedAtEntryLong := strategy.closedtrades
+
+if strategy.position_size < 0 and (regimeTrBull or regimeSpike)
+    strategy.close("SHORT", comment="Rejim Kapattı")
+    tp1HitShort       := false
+    posAtEntryShort   := 0.0
+    closedAtEntryShort := strategy.closedtrades
+
+// ─────────────────────────────────────────────
+// REJİM BAZLI PERFORMANS TAKIBI
+// ─────────────────────────────────────────────
+var int tbWin = 0
+var int tbLos = 0
+var int trWin = 0
+var int trLos = 0
+
+flatNow         = strategy.position_size == 0
+wasInPos        = strategy.position_size[1] != 0
+newFlat         = flatNow and wasInPos
+newTrades       = strategy.closedtrades > activeBaseline
+
+if newFlat and newTrades and activeRegime != ""
+    totalProfit = 0.0
+    for i = activeBaseline to strategy.closedtrades - 1
+        totalProfit := totalProfit + strategy.closedtrades.profit(i)
+    tradeWon = totalProfit >= 0
+    if activeRegime == "TREND BULL"
+        tbWin := tbWin + (tradeWon ? 1 : 0)
+        tbLos := tbLos + (tradeWon ? 0 : 1)
+    else if activeRegime == "TREND BEAR"
+        trWin := trWin + (tradeWon ? 1 : 0)
+        trLos := trLos + (tradeWon ? 0 : 1)
+    activeBaseline := strategy.closedtrades
+    activeRegime   := ""
+    pendingRegime  := ""
+    tp1HitLong     := false
+    tp1HitShort    := false
+    posAtEntryLong  := 0.0
+    posAtEntryShort := 0.0
+
+if flatNow and activeRegime == ""
+    posAtEntryLong     := 0.0
+    posAtEntryShort    := 0.0
+    closedAtEntryLong  := strategy.closedtrades
+    closedAtEntryShort := strategy.closedtrades
+
+// ─────────────────────────────────────────────
+// [V8-FIX-4] WEBHOOK — string concat (str.format JSON problemi yok)
+// ─────────────────────────────────────────────
+buildWebhook(_side) =>
+    _sl  = _side == "long" ? str.tostring(math.round(slLevelL,  2)) : str.tostring(math.round(slLevelS,  2))
+    _tp1 = _side == "long" ? str.tostring(math.round(tp1LevelL, 2)) : str.tostring(math.round(tp1LevelS, 2))
+    _tp2 = _side == "long" ? str.tostring(math.round(tp2LevelL, 2)) : str.tostring(math.round(tp2LevelS, 2))
+    _sc  = _side == "long" ? str.tostring(scoreLong) : str.tostring(scoreShort)
+    '{"source":"apex_v8"' +
+      ',"symbol":"' + webhookSymbol + '"' +
+      ',"side":"'   + _side + '"' +
+      ',"regime":"' + regimeStr + '"' +
+      ',"entry":'   + str.tostring(math.round(realClose, 2)) +
+      ',"sl":'      + _sl +
+      ',"tp1":'     + _tp1 +
+      ',"tp2":'     + _tp2 +
+      ',"qty":'     + str.tostring(math.round(safeQty, 6)) +
+      ',"risk_pct":' + str.tostring(riskPct) +
+      ',"adx":'     + str.tostring(math.round(adxVal, 1)) +
+      ',"rsi14":'   + str.tostring(math.round(rsi14, 1)) +
+      ',"rsi2":'    + str.tostring(math.round(rsi2, 1)) +
+      ',"score":'   + _sc + '}'
+
+if longCond
+    alert(buildWebhook("long"),  alert.freq_once_per_bar_close)
+if shortCond
+    alert(buildWebhook("short"), alert.freq_once_per_bar_close)
+
+// ─────────────────────────────────────────────
+// GÖRSELLER
+// ─────────────────────────────────────────────
+plot(emaF, "EMA Fast", color=color.new(color.orange, 20), linewidth=2)
+plot(emaS, "EMA Slow", color=color.new(color.blue,   20), linewidth=2)
+
+pbTop = plot(pbZoneHigh, "PB Üst", color=na)
+pbBot = plot(pbZoneLow,  "PB Alt", color=na)
+fill(pbTop, pbBot,
+     color = allowLong  ? color.new(color.green, 90) :
+             allowShort ? color.new(color.red,   90) : color.new(color.gray, 95))
+
+slPlotL  = strategy.position_size > 0 ? slLevelL  : na
+tp1PlotL = strategy.position_size > 0 ? tp1LevelL : na
+tp2PlotL = strategy.position_size > 0 ? tp2LevelL : na
+slPlotS  = strategy.position_size < 0 ? slLevelS  : na
+tp1PlotS = strategy.position_size < 0 ? tp1LevelS : na
+tp2PlotS = strategy.position_size < 0 ? tp2LevelS : na
+
+plot(slPlotL,  "SL (L)",  color=color.new(color.red,   0), linewidth=1, style=plot.style_linebr)
+plot(tp1PlotL, "TP1 (L)", color=color.new(color.lime,  0), linewidth=1, style=plot.style_linebr)
+plot(tp2PlotL, "TP2 (L)", color=color.new(color.green, 0), linewidth=1, style=plot.style_linebr)
+plot(slPlotS,  "SL (S)",  color=color.new(color.red,   0), linewidth=1, style=plot.style_linebr)
+plot(tp1PlotS, "TP1 (S)", color=color.new(color.lime,  0), linewidth=1, style=plot.style_linebr)
+plot(tp2PlotS, "TP2 (S)", color=color.new(color.green, 0), linewidth=1, style=plot.style_linebr)
+
+// Sinyal okları
+plotshape(longCond,  "▲ LONG",  shape.triangleup,   location.belowbar, color.new(color.lime, 0), size=size.small)
+plotshape(shortCond, "▼ SHORT", shape.triangledown, location.abovebar, color.new(color.red,  0), size=size.small)
+
+// Qty bloke (sinyal vardı ama qty/SL engelledi)
+plotshape(longCondRaw  and not longCond,  "Qty Blok L", shape.xcross, location.belowbar, color.new(color.orange, 40), size=size.tiny)
+plotshape(shortCondRaw and not shortCond, "Qty Blok S", shape.xcross, location.abovebar, color.new(color.orange, 40), size=size.tiny)
+
+// Sinyal etiketleri
+if showLabels and longCond
+    rr = math.round((tp1LevelL - realClose) / (realClose - slLevelL), 1)
+    label.new(bar_index, realLow - atrEntry * 0.8,
+              "▲ LONG v8\nScore:" + str.tostring(scoreLong) + "/5" +
+              "\nRR 1:" + str.tostring(rr) +
+              "\nSL:"   + str.tostring(math.round(slLevelL,  0)) +
+              " TP1:"   + str.tostring(math.round(tp1LevelL, 0)) +
+              "\nQty:"  + str.tostring(math.round(safeQty, 4)),
+              style=label.style_label_up, color=color.new(color.green, 10),
+              textcolor=color.white, size=size.small)
+
+if showLabels and shortCond
+    rr = math.round((realClose - tp1LevelS) / (slLevelS - realClose), 1)
+    label.new(bar_index, realHigh + atrEntry * 0.8,
+              "▼ SHORT v8\nScore:" + str.tostring(scoreShort) + "/5" +
+              "\nRR 1:" + str.tostring(rr) +
+              "\nSL:"   + str.tostring(math.round(slLevelS,  0)) +
+              " TP1:"   + str.tostring(math.round(tp1LevelS, 0)) +
+              "\nQty:"  + str.tostring(math.round(safeQty, 4)),
+              style=label.style_label_down, color=color.new(color.red, 10),
+              textcolor=color.white, size=size.small)
+
+// Bar renklendirme
+barcolor(strategy.position_size > 0 ? color.new(color.green, 70) :
+         strategy.position_size < 0 ? color.new(color.red,   70) : na)
+
+// Arkaplan renklendirme
+bgcolor(regimeSpike  ? color.new(color.purple, 93) :
+        regimeTrBull ? color.new(color.green,  96) :
+        regimeTrBear ? color.new(color.red,    96) :
+        regimeRange  ? color.new(color.orange, 96) : na)
+
+// ─────────────────────────────────────────────
+// BİLGİ TABLOSU
+// ─────────────────────────────────────────────
+showRegRow(_t, _row, _lbl, _w, _l, _c_g, _c_gn, _c_rd, _c_wt) =>
+    _tot = _w + _l
+    _txt = str.tostring(_w) + "W / " + str.tostring(_l) + "L" + (_tot > 0 ? "  (" + str.tostring(math.round(_w / _tot * 100, 0)) + "%)" : "  —")
+    _bg  = _tot > 0 ? (_w > _l ? _c_gn : _c_rd) : _c_g
+    table.cell(_t, 0, _row, _lbl, bgcolor=_c_g, text_color=_c_wt, text_size=size.tiny)
+    table.cell(_t, 1, _row, _txt, bgcolor=_bg,  text_color=_c_wt, text_size=size.tiny)
+
+if showTable and barstate.islast
+    var table t = table.new(position.top_right, 2, 20,
+                            border_width=1, border_color=color.gray,
+                            frame_color=color.gray, frame_width=1)
+
+    c_g  = color.new(color.gray,   60)
+    c_gn = color.new(color.green,  60)
+    c_rd = color.new(color.red,    60)
+    c_or = color.new(color.orange, 60)
+    c_tl = color.new(color.teal,   60)
+    c_nv = color.new(color.navy,   30)
+    c_wt = color.white
+    rColor = regimeTrBull ? color.new(color.green, 40) :
+             regimeTrBear ? color.new(color.red,   40) :
+             regimeSpike  ? color.new(color.purple,40) :
+             regimeRange  ? color.new(color.orange,40) : c_g
+
+    r = 0
+    table.cell(t, 0, r, "APEX RS v8.0", bgcolor=color.navy, text_color=c_wt, text_size=size.normal)
+    table.cell(t, 1, r, "Değer",        bgcolor=color.navy, text_color=c_wt, text_size=size.normal)
+    r := r + 1
+
+    table.cell(t, 0, r, "Rejim",   bgcolor=c_g,    text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, regimeStr, bgcolor=rColor, text_color=c_wt, text_size=size.small)
+    r := r + 1
+
+    table.cell(t, 0, r, "ADX", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, str.tostring(math.round(adxVal, 1)) + (adxVal >= adxTrend ? " ✅" : adxVal < adxWeak ? " ❌" : " ⚠"),
+               bgcolor=adxVal >= adxTrend ? c_gn : adxVal < adxWeak ? c_rd : c_or,
+               text_color=c_wt, text_size=size.small)
+    r := r + 1
+
+    table.cell(t, 0, r, "ATR Ratio", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, str.tostring(math.round(atrRatio, 2)) + (isVolSpike ? " 🔥" : " ✅"),
+               bgcolor=isVolSpike ? color.new(color.purple, 60) : c_g, text_color=c_wt, text_size=size.small)
+    r := r + 1
+
+    table.cell(t, 0, r, "RSI(14)", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, str.tostring(math.round(rsi14, 1)),
+               bgcolor=rsi14 >= 70 ? c_rd : rsi14 <= 30 ? c_gn : c_g, text_color=c_wt, text_size=size.small)
+    r := r + 1
+
+    table.cell(t, 0, r, "RSI(2)", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, str.tostring(math.round(rsi2, 1)),
+               bgcolor=rsi2 <= rsi2OS ? c_gn : rsi2 >= rsi2OB ? c_rd : c_g, text_color=c_wt, text_size=size.small)
+    r := r + 1
+
+    curScore = strategy.position_size >= 0 ? scoreLong : scoreShort
+    table.cell(t, 0, r, "Weighted Score", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, str.tostring(curScore) + " / 5" + (curScore >= minScoreTrend ? " ✅" : " ❌"),
+               bgcolor=curScore >= minScoreTrend ? c_gn : c_rd, text_color=c_wt, text_size=size.small)
+    r := r + 1
+
+    table.cell(t, 0, r, "PB Zone",  bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, inPBZone ? "✅ İçinde" : "— Dışında",
+               bgcolor=inPBZone ? color.new(color.lime, 60) : c_g, text_color=c_wt, text_size=size.small)
+    r := r + 1
+
+    table.cell(t, 0, r, "Qty", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, str.tostring(math.round(steppedQty,6)) + "  $" + str.tostring(math.round(notionalValue,0)) + (qtyOK ? " ✅" : " ❌"),
+               bgcolor=qtyOK ? c_gn : c_rd, text_color=c_wt, text_size=size.tiny)
+    r := r + 1
+
+    table.cell(t, 0, r, "Risk", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, "%" + str.tostring(riskPct) + " = $" + str.tostring(math.round(riskAmount, 1)),
+               bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    r := r + 1
+
+    table.cell(t, 0, r, "SL Güv", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, slTooClose ? "❌ Yakın" : "✅ OK",
+               bgcolor=slTooClose ? c_rd : c_gn, text_color=c_wt, text_size=size.small)
+    r := r + 1
+
+    table.cell(t, 0, r, "TP1", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, (tp1HitLong or tp1HitShort) ? "✅ Doldu → Trail" : "⏳ Bekle",
+               bgcolor=(tp1HitLong or tp1HitShort) ? c_tl : c_g, text_color=c_wt, text_size=size.small)
+    r := r + 1
+
+    table.cell(t, 0, r, "Sinyal", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, longCond ? "▲ LONG" : shortCond ? "▼ SHORT" : "— Bekle",
+               bgcolor=longCond ? color.new(color.green,30) : shortCond ? color.new(color.red,30) : c_g,
+               text_color=c_wt, text_size=size.small)
+    r := r + 1
+
+    table.cell(t, 0, r, "— Performans —", bgcolor=c_nv, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, "W/L (WR%)",      bgcolor=c_nv, text_color=c_wt, text_size=size.small)
+    r := r + 1
+    showRegRow(t, r, "Trend Bull", tbWin, tbLos, c_g, c_gn, c_rd, c_wt)
+    r := r + 1
+    showRegRow(t, r, "Trend Bear", trWin, trLos, c_g, c_gn, c_rd, c_wt)
+    r := r + 1
+
+    allWin = tbWin + trWin
+    allLos = tbLos + trLos
+    allTot = allWin + allLos
+    table.cell(t, 0, r, "TOPLAM", bgcolor=color.new(color.navy, 20), text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r,
+               str.tostring(allWin) + "W / " + str.tostring(allLos) + "L" +
+               (allTot > 0 ? "  (" + str.tostring(math.round(allWin / allTot * 100, 0)) + "%)" : ""),
+               bgcolor=allTot > 0 ? (allWin > allLos ? c_gn : c_rd) : c_g,
+               text_color=c_wt, text_size=size.small)
+
+// ─────────────────────────────────────────────
+// DEBUG PANEL
+// ─────────────────────────────────────────────
+var int totalBars    = 0
+var int barsAL       = 0
+var int barsAS       = 0
+var int barsTrAlL    = 0
+var int barsTrAlS    = 0
+var int barsPBL      = 0
+var int barsRSI2L    = 0
+var int barsScoreL   = 0
+var int barsScoreS   = 0
+
+if barstate.isconfirmed
+    totalBars  := totalBars + 1
+    barsAL     := barsAL     + (allowLong         ? 1 : 0)
+    barsAS     := barsAS     + (allowShort        ? 1 : 0)
+    barsTrAlL  := barsTrAlL  + (trendAlignedLong  ? 1 : 0)
+    barsTrAlS  := barsTrAlS  + (trendAlignedShort ? 1 : 0)
+    barsPBL    := barsPBL    + (inPBZone          ? 1 : 0)
+    barsRSI2L  := barsRSI2L  + (rsi2 <= rsi2OS   ? 1 : 0)
+    barsScoreL := barsScoreL + (scoreLong  >= minScoreTrend ? 1 : 0)
+    barsScoreS := barsScoreS + (scoreShort >= minScoreTrend ? 1 : 0)
+
+pct(_v) => totalBars > 0 ? str.tostring(math.round(_v / totalBars * 100, 1)) + "%" : "—"
+
+if showDebug and barstate.islast
+    var table dt = table.new(position.bottom_right, 2, 11,
+                             border_width=1, border_color=color.gray,
+                             frame_color=color.gray, frame_width=1)
+    c_d = color.new(color.gray, 60)
+    c_p = color.new(color.purple, 30)
+    c_w = color.white
+
+    table.cell(dt, 0, 0, "DEBUG Panel — v8", bgcolor=c_p, text_color=c_w, text_size=size.small)
+    table.cell(dt, 1, 0, "% True (bars)", bgcolor=c_p, text_color=c_w, text_size=size.small)
+    table.cell(dt, 0, 1, "Total Bars",      bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 1, str.tostring(totalBars), bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 2, "Allow Long",      bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 2, pct(barsAL),       bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 3, "Allow Short",     bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 3, pct(barsAS),       bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 4, "TrendAligned L",  bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 4, pct(barsTrAlL),    bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 5, "TrendAligned S",  bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 5, pct(barsTrAlS),    bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 6, "PB Zone",         bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 6, pct(barsPBL),      bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 7, "RSI2 OS (Long)",  bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 7, pct(barsRSI2L),    bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 8, "Score>=4 L",      bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 8, pct(barsScoreL),   bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 9, "Score>=4 S",      bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 9, pct(barsScoreS),   bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 10, "HA Mode",        bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 10, useHeikinAshi ? "HA ✅" : "Normal",
+               bgcolor=c_d, text_color=c_w, text_size=size.tiny)

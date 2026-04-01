@@ -1,0 +1,449 @@
+// ============================================================
+// APEX REGIME STRATEGY v14.0 — Pine Script v6
+// COMPOUNDING + 3-TIER EXIT — 3H/4H BTCUSDT (Heikin Ashi)
+//
+// v13.0 bazlı (CE 22/3.0): PF 3.811, WR %61.54, +%69.77
+//
+// v14.2 DEĞİŞİKLİKLER:
+//  [+] ATR volatilite filtresi — düşük volatilitede trade engeli (fakeout koruma)
+//  [OPT] Yüksek TP hedefleri — kazananları uzun tut
+//  [OPT] Düşük partial çıkış — %30 TP1, %20 TP2, %50 trail
+//  [OPT] Sıkı trail 1.0x ATR — profit lock
+//  [+] Equity bazlı compounding
+//  [=] CE 22/3.0, EMA 200, RSI, Volume, Candle, Cooldown
+//
+// HEDEF: +%85+ profit, PF > 4.5, DD < %7
+// ============================================================
+
+//@version=6
+strategy(
+     title                  = "APEX Regime Strategy v14.2",
+     shorttitle             = "APEX-v14.2",
+     overlay                = true,
+     initial_capital        = 1000,
+     default_qty_type       = strategy.percent_of_equity,
+     default_qty_value      = 100,
+     commission_type        = strategy.commission.percent,
+     commission_value       = 0.045,
+     slippage               = 2,
+     pyramiding             = 0,
+     calc_on_every_tick     = false,
+     process_orders_on_close = true,
+     max_labels_count       = 100,
+     max_lines_count        = 100
+ )
+
+// ─────────────────────────────────────────────
+// INPUTS
+// ─────────────────────────────────────────────
+
+g1 = "🔵 Chandelier Exit"
+ceLen       = input.int(22,    "ATR Period",     group=g1, minval=10, maxval=40,
+              tooltip="22 = kanıtlanmış en iyi (PF 3.8).")
+ceMult      = input.float(3.0, "ATR Multiplier", group=g1, step=0.5, minval=1.0, maxval=5.0,
+              tooltip="3.0 = kanıtlanmış en iyi.")
+
+g2 = "🔵 Trend Filtresi"
+emaLen      = input.int(200, "EMA Trend Period",  group=g2, minval=50, maxval=400)
+useEMAFilter = input.bool(true, "EMA Filtresi Aktif", group=g2)
+
+g3 = "🟡 Momentum & Filtre"
+rsiLen      = input.int(14,  "RSI Period",        group=g3, minval=7,  maxval=21)
+useRSI      = input.bool(true, "RSI Momentum",    group=g3)
+useVolSpike = input.bool(true, "Volume Spike",    group=g3)
+volLen      = input.int(20,   "Volume SMA",       group=g3, minval=10, maxval=50)
+volMult     = input.float(1.2,"Volume Eşiği (x)", group=g3, step=0.1, minval=0.5, maxval=3.0)
+useCandle   = input.bool(true, "Candle Pattern",  group=g3)
+useATRFilter = input.bool(true, "ATR Volatilite Filtresi", group=g3,
+              tooltip="Düşük volatilitede (ATR < ortalama) trade almaz. Fakeout/choppy bölgede koruma.")
+atrFilterLen = input.int(50, "ATR Filtre SMA", group=g3, minval=10, maxval=100,
+              tooltip="ATR'nin ortalaması için pencere. 50 = orta vadeli.")
+atrFilterMult = input.float(0.8, "ATR Min Eşiği (x)", group=g3, step=0.1, minval=0.3, maxval=1.5,
+              tooltip="0.8 = ATR, ortalamanın %80'inin altındaysa trade alma. Düşük volatilite = fakeout.")
+
+g4 = "🔴 Risk & Compounding"
+riskPct      = input.float(2.0, "Risk %",          group=g4, step=0.5, minval=0.5, maxval=5.0,
+              tooltip="Equity bazlı. Kazanç arttıkça pozisyon otomatik büyür.")
+leverage     = input.int(10,    "Kaldıraç",        group=g4, minval=1,  maxval=20)
+atrLen       = input.int(14,    "ATR Period",      group=g4, minval=5,  maxval=30)
+
+g4b = "🔴 3-Tier TP Sistemi"
+tp1RR        = input.float(2.0, "TP1 R:R",         group=g4b, step=0.25, minval=0.5, maxval=4.0,
+              tooltip="2.0 = kazananları uzun tut. 1.5 = daha erken TP.")
+tp1Pct       = input.int(30,    "TP1 Qty %",       group=g4b, minval=10, maxval=80,
+              tooltip="30 = sadece %30 kapat, %70 kalsın.")
+tp2RR        = input.float(4.0, "TP2 R:R",         group=g4b, step=0.5,  minval=1.0, maxval=8.0,
+              tooltip="4.0 = büyük hareketleri yakala.")
+tp2Pct       = input.int(20,    "TP2 Qty %",       group=g4b, minval=10, maxval=60,
+              tooltip="20 = kalanın %20'si. %50 trail ile devam.")
+useBE        = input.bool(true,  "TP1 → Breakeven", group=g4b)
+useTrail     = input.bool(true,  "Trailing Stop",    group=g4b)
+trailMult    = input.float(1.0, "Trail ATR Mult",    group=g4b, step=0.25, minval=0.5, maxval=5.0,
+              tooltip="1.0 = sıkı trail, karı hızlı kilitle. 2.0 = gevşek.")
+useTimeExit  = input.bool(true,  "Zaman Çıkışı",     group=g4b)
+maxBars      = input.int(25,    "Max Bar",            group=g4b, minval=5,  maxval=80,
+              tooltip="25 = kazananlara daha çok süre ver.")
+cooldownBars = input.int(3,     "Cooldown (bar)",     group=g4b, minval=0,  maxval=10)
+qtyStep      = input.float(0.001,"Qty Step",  group=g4b, step=0.001, minval=0.001)
+minQty       = input.float(0.001,"Min Qty",   group=g4b, step=0.001, minval=0.001)
+minNotional  = input.float(5.0,  "Min Notional $", group=g4b, step=1.0, minval=1.0)
+
+g5 = "⚪ Görsel"
+showLabels   = input.bool(true,  "Etiketler",   group=g5)
+showTable    = input.bool(true,  "Tablo",        group=g5)
+webhookSym   = input.string("BTCUSDT", "Webhook", group=g5)
+
+// ─────────────────────────────────────────────
+// REAL PRICES (HA grafik güvenliği)
+// ─────────────────────────────────────────────
+realClose = request.security(syminfo.tickerid, timeframe.period, close, barmerge.gaps_off, barmerge.lookahead_off)
+realHigh  = request.security(syminfo.tickerid, timeframe.period, high, barmerge.gaps_off, barmerge.lookahead_off)
+realLow   = request.security(syminfo.tickerid, timeframe.period, low, barmerge.gaps_off, barmerge.lookahead_off)
+
+// ─────────────────────────────────────────────
+// CHANDELIER EXIT (Ana Sinyal Sistemi)
+// ─────────────────────────────────────────────
+ceATR = ta.atr(ceLen)
+highestHigh = ta.highest(high, ceLen)
+lowestLow   = ta.lowest(low, ceLen)
+chandLong  = highestHigh - ceATR * ceMult
+chandShort = lowestLow   + ceATR * ceMult
+
+var int ceDir = 0
+if close > chandShort[1]
+    ceDir := 1
+if close < chandLong[1]
+    ceDir := -1
+
+ceBuySignal  = ceDir == 1  and ceDir[1] != 1
+ceSellSignal = ceDir == -1 and ceDir[1] != -1
+ceValue = ceDir == 1 ? chandLong : chandShort
+
+// ─────────────────────────────────────────────
+// EMA 200 TREND FİLTRESİ
+// ─────────────────────────────────────────────
+ema200 = ta.ema(close, emaLen)
+aboveEMA = close > ema200
+belowEMA = close < ema200
+emaOK_L = useEMAFilter ? aboveEMA : true
+emaOK_S = useEMAFilter ? belowEMA : true
+
+// ─────────────────────────────────────────────
+// RSI MOMENTUM
+// ─────────────────────────────────────────────
+rsiVal = ta.rsi(close, rsiLen)
+rsiBullish = useRSI ? rsiVal > 45 and rsiVal < 80 : true
+rsiBearish = useRSI ? rsiVal < 55 and rsiVal > 20 : true
+
+// ─────────────────────────────────────────────
+// VOLUME SPIKE
+// ─────────────────────────────────────────────
+volSMA = ta.sma(volume, volLen)
+volSpike = useVolSpike ? volume > volSMA * volMult : true
+
+// ─────────────────────────────────────────────
+// ATR VOLATİLİTE FİLTRESİ
+// Düşük ATR = yatay piyasa = CE fakeout riski yüksek
+// ─────────────────────────────────────────────
+atrCurrent  = ta.atr(atrLen)
+atrAvg      = ta.sma(atrCurrent, atrFilterLen)
+atrHighEnough = useATRFilter ? atrCurrent > atrAvg * atrFilterMult : true
+
+// ─────────────────────────────────────────────
+// CANDLE PATTERNS
+// ─────────────────────────────────────────────
+bodySize = math.abs(close - open)
+totalRange = high - low
+upperWick = high - math.max(close, open)
+lowerWick = math.min(close, open) - low
+
+bullEngulf = useCandle ? (close > open and close[1] < open[1] and close > open[1] and open < close[1] and bodySize > bodySize[1]) : true
+bearEngulf = useCandle ? (close < open and close[1] > open[1] and close < open[1] and open > close[1] and bodySize > bodySize[1]) : true
+bullPin = useCandle ? (lowerWick > bodySize * 2 and lowerWick > totalRange * 0.6 and close > open) : false
+bearPin = useCandle ? (upperWick > bodySize * 2 and upperWick > totalRange * 0.6 and close < open) : false
+
+candleOK_L = not useCandle or bullEngulf or bullPin or (close > open)
+candleOK_S = not useCandle or bearEngulf or bearPin or (close < open)
+strongCandleL = bullEngulf or bullPin
+strongCandleS = bearEngulf or bearPin
+
+// ─────────────────────────────────────────────
+// COOLDOWN SİSTEMİ
+// ─────────────────────────────────────────────
+var int lastExitBar = 0
+posJustClosed = strategy.position_size == 0 and strategy.position_size[1] != 0
+if posJustClosed
+    lastExitBar := bar_index
+barsSinceExit = bar_index - lastExitBar
+cooldownOK    = barsSinceExit > cooldownBars or lastExitBar == 0
+
+// ─────────────────────────────────────────────
+// ANA GİRİŞ KOŞULLARI
+// ─────────────────────────────────────────────
+atrNow = ta.atr(atrLen)
+
+// Saf sinyal: CE flip + EMA + RSI + Volume + Candle (v13.0 formülü)
+longSignal  = ceBuySignal  and emaOK_L and rsiBullish and volSpike and candleOK_L and atrHighEnough and barstate.isconfirmed
+shortSignal = ceSellSignal and emaOK_S and rsiBearish and volSpike and candleOK_S and atrHighEnough and barstate.isconfirmed
+
+// COMPOUNDING POSITION SIZING
+slDistL = atrNow * ceMult * 0.8
+slDistS = atrNow * ceMult * 0.8
+
+riskAmount  = strategy.equity * riskPct / 100
+rawQtyL     = slDistL > 0 ? riskAmount / slDistL : 0
+rawQtyS     = slDistS > 0 ? riskAmount / slDistS : 0
+maxQtyByLev = realClose > 0 ? (strategy.equity * leverage) / realClose : 0
+
+steppedQtyL = math.floor(math.min(rawQtyL, maxQtyByLev) / qtyStep) * qtyStep
+steppedQtyS = math.floor(math.min(rawQtyS, maxQtyByLev) / qtyStep) * qtyStep
+notionalL   = steppedQtyL * realClose
+notionalS   = steppedQtyS * realClose
+
+qtyOK_L = steppedQtyL >= minQty and notionalL >= minNotional
+qtyOK_S = steppedQtyS >= minQty and notionalS >= minNotional
+
+longCond  = longSignal  and qtyOK_L and cooldownOK and strategy.position_size <= 0
+shortCond = shortSignal and qtyOK_S and cooldownOK and strategy.position_size >= 0
+
+// ─────────────────────────────────────────────
+// SL / TP SEVİYELERİ (3-Tier)
+// ─────────────────────────────────────────────
+var float slL  = na
+var float tp1L = na
+var float tp2L = na
+var float slS  = na
+var float tp1S = na
+var float tp2S = na
+
+if longCond
+    slL  := realClose - slDistL
+    tp1L := realClose + slDistL * tp1RR
+    tp2L := realClose + slDistL * tp2RR
+
+if shortCond
+    slS  := realClose + slDistS
+    tp1S := realClose - slDistS * tp1RR
+    tp2S := realClose - slDistS * tp2RR
+
+if strategy.position_size == 0 and not longCond and not shortCond
+    slL  := na
+    tp1L := na
+    tp2L := na
+    slS  := na
+    tp1S := na
+    tp2S := na
+
+// ─────────────────────────────────────────────
+// 3-TIER EXIT MANAGEMENT
+// ─────────────────────────────────────────────
+var int  exitTierL = 0   // 0=giriş, 1=TP1 alındı, 2=TP2 alındı
+var int  exitTierS = 0
+var int  entryBarL = 0
+var int  entryBarS = 0
+var float entryQtyL = 0.0
+var float entryQtyS = 0.0
+
+if longCond
+    exitTierL := 0
+    exitTierS := 0
+    entryBarL := bar_index
+    entryQtyL := steppedQtyL
+
+if shortCond
+    exitTierL := 0
+    exitTierS := 0
+    entryBarS := bar_index
+    entryQtyS := steppedQtyS
+
+// Tier tracking via position size changes
+if strategy.position_size > 0 and strategy.position_size[1] > 0
+    if entryQtyL > 0
+        remainPct = (strategy.position_size / entryQtyL) * 100
+        if remainPct < (100 - tp1Pct + 5) and exitTierL == 0
+            exitTierL := 1
+        if remainPct < (100 - tp1Pct - tp2Pct + 5) and exitTierL == 1
+            exitTierL := 2
+
+if strategy.position_size < 0 and strategy.position_size[1] < 0
+    if entryQtyS > 0
+        remainPctS = (math.abs(strategy.position_size) / entryQtyS) * 100
+        if remainPctS < (100 - tp1Pct + 5) and exitTierS == 0
+            exitTierS := 1
+        if remainPctS < (100 - tp1Pct - tp2Pct + 5) and exitTierS == 1
+            exitTierS := 2
+
+// BE after TP1
+if exitTierL >= 1 and useBE and strategy.position_size > 0
+    slL := math.max(nz(slL), strategy.position_avg_price)
+if exitTierS >= 1 and useBE and strategy.position_size < 0
+    slS := math.min(nz(slS), strategy.position_avg_price)
+
+// Trailing
+trailOffset = atrNow * trailMult
+trailTicks  = math.round(trailOffset / syminfo.mintick)
+
+// Time
+barsInL = strategy.position_size > 0 ? bar_index - entryBarL : 0
+barsInS = strategy.position_size < 0 ? bar_index - entryBarS : 0
+
+// ─────────────────────────────────────────────
+// STRATEGY ORDERS
+// ─────────────────────────────────────────────
+if longCond
+    strategy.entry("LONG", strategy.long, qty=steppedQtyL)
+if shortCond
+    strategy.entry("SHORT", strategy.short, qty=steppedQtyS)
+
+// 3-Tier Exit — Long
+if strategy.position_size > 0
+    if exitTierL == 0
+        // Tier 1: TP1'de %40 kapat
+        strategy.exit("L-TP1", "LONG", limit=tp1L, stop=slL, qty_percent=tp1Pct, comment="TP1 " + str.tostring(tp1Pct) + "%")
+    else if exitTierL == 1
+        // Tier 2: TP2'de %30 kapat
+        strategy.exit("L-TP2", "LONG", limit=tp2L, stop=slL, qty_percent=tp2Pct, comment="TP2 " + str.tostring(tp2Pct) + "%")
+    else if useTrail
+        // Tier 3: Kalan trail ile takip et
+        strategy.exit("L-TRAIL", "LONG", trail_price=tp2L, trail_offset=trailTicks, stop=slL, comment="Trail")
+    else
+        strategy.exit("L-REST", "LONG", stop=slL, comment="SL")
+
+// 3-Tier Exit — Short
+if strategy.position_size < 0
+    if exitTierS == 0
+        strategy.exit("S-TP1", "SHORT", limit=tp1S, stop=slS, qty_percent=tp1Pct, comment="TP1 " + str.tostring(tp1Pct) + "%")
+    else if exitTierS == 1
+        strategy.exit("S-TP2", "SHORT", limit=tp2S, stop=slS, qty_percent=tp2Pct, comment="TP2 " + str.tostring(tp2Pct) + "%")
+    else if useTrail
+        strategy.exit("S-TRAIL", "SHORT", trail_price=tp2S, trail_offset=trailTicks, stop=slS, comment="Trail")
+    else
+        strategy.exit("S-REST", "SHORT", stop=slS, comment="SL")
+
+// Time exit — kaybedenler
+if useTimeExit and strategy.position_size > 0 and barsInL >= maxBars and strategy.openprofit <= 0
+    strategy.close("LONG", comment="TimeExit")
+    exitTierL := 0
+if useTimeExit and strategy.position_size < 0 and barsInS >= maxBars and strategy.openprofit <= 0
+    strategy.close("SHORT", comment="TimeExit")
+    exitTierS := 0
+
+// CE çıkışı — ana trend kırıldı
+if strategy.position_size > 0 and ceDir == -1
+    strategy.close("LONG", comment="CE Exit")
+    exitTierL := 0
+if strategy.position_size < 0 and ceDir == 1
+    strategy.close("SHORT", comment="CE Exit")
+    exitTierS := 0
+
+// ─────────────────────────────────────────────
+// WEBHOOK
+// ─────────────────────────────────────────────
+buildWH(_s) =>
+    _sl  = _s == "long" ? str.tostring(math.round(slL, 2)) : str.tostring(math.round(slS, 2))
+    _tp1 = _s == "long" ? str.tostring(math.round(tp1L, 2)) : str.tostring(math.round(tp1S, 2))
+    '{"source":"apex_v14.2","symbol":"' + webhookSym + '","side":"' + _s + '","entry":' + str.tostring(math.round(realClose, 2)) + ',"sl":' + _sl + ',"tp1":' + _tp1 + ',"qty":' + str.tostring(math.round(steppedQtyL, 4)) + '}'
+
+if longCond
+    alert(buildWH("long"), alert.freq_once_per_bar_close)
+if shortCond
+    alert(buildWH("short"), alert.freq_once_per_bar_close)
+
+// ─────────────────────────────────────────────
+// GÖRSELLER
+// ─────────────────────────────────────────────
+ceColor = ceDir == 1 ? color.new(color.green, 20) : color.new(color.red, 20)
+plot(ceValue, "Chandelier", color=ceColor, linewidth=2, style=plot.style_linebr)
+plot(ema200, "EMA200", color=color.new(color.orange, 40), linewidth=2)
+
+plot(strategy.position_size > 0 ? slL : na, "SL↑", color=color.new(color.red, 0), linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size > 0 ? tp1L : na, "TP1↑", color=color.new(color.lime, 0), linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size > 0 ? tp2L : na, "TP2↑", color=color.new(color.green, 30), linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size < 0 ? slS : na, "SL↓", color=color.new(color.red, 0), linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size < 0 ? tp1S : na, "TP1↓", color=color.new(color.lime, 0), linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size < 0 ? tp2S : na, "TP2↓", color=color.new(color.green, 30), linewidth=1, style=plot.style_linebr)
+
+plotshape(longCond, "▲ LONG", shape.triangleup, location.belowbar, color.new(color.lime, 0), size=size.small)
+plotshape(shortCond, "▼ SHORT", shape.triangledown, location.abovebar, color.new(color.red, 0), size=size.small)
+
+plotshape(strongCandleL and ceDir == 1, "Bull Pat", shape.circle, location.belowbar, color.new(color.yellow, 40), size=size.tiny)
+plotshape(strongCandleS and ceDir == -1, "Bear Pat", shape.circle, location.abovebar, color.new(color.purple, 40), size=size.tiny)
+
+barcolor(strategy.position_size > 0 ? color.new(color.green, 75) : strategy.position_size < 0 ? color.new(color.red, 75) : na)
+bgcolor(ceDir == 1 and aboveEMA ? color.new(color.green, 95) : ceDir == -1 and belowEMA ? color.new(color.red, 95) : na, title="Trend BG")
+
+if showLabels and longCond
+    lStr = "▲ L " + str.tostring(tp1RR) + ":1 $" + str.tostring(math.round(strategy.equity, 0))
+    if strongCandleL
+        lStr := lStr + " ⭐"
+    label.new(bar_index, realLow - atrNow * 0.5, lStr, style=label.style_label_up, color=color.new(color.green, 15), textcolor=color.white, size=size.tiny)
+
+if showLabels and shortCond
+    sStr = "▼ S " + str.tostring(tp1RR) + ":1 $" + str.tostring(math.round(strategy.equity, 0))
+    if strongCandleS
+        sStr := sStr + " ⭐"
+    label.new(bar_index, realHigh + atrNow * 0.5, sStr, style=label.style_label_down, color=color.new(color.red, 15), textcolor=color.white, size=size.tiny)
+
+// ─────────────────────────────────────────────
+// BİLGİ TABLOSU
+// ─────────────────────────────────────────────
+if showTable and barstate.islast
+    var table t = table.new(position.top_right, 2, 11, border_width=1, border_color=color.gray, frame_color=color.gray, frame_width=1)
+    c_g  = color.new(color.gray, 60)
+    c_gn = color.new(color.green, 60)
+    c_rd = color.new(color.red, 60)
+    c_wt = color.white
+
+    r = 0
+    table.cell(t, 0, r, "APEX v14.2", bgcolor=color.new(color.teal, 20), text_color=c_wt, text_size=size.normal)
+    table.cell(t, 1, r, "CE+CMP", bgcolor=color.new(color.teal, 20), text_color=c_wt, text_size=size.normal)
+    r += 1
+
+    table.cell(t, 0, r, "CE Dir", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, ceDir == 1 ? "LONG ✅" : "SHORT 🔻", bgcolor=ceDir == 1 ? c_gn : c_rd, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    table.cell(t, 0, r, "EMA200", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, aboveEMA ? "Above ✅" : "Below 🔻", bgcolor=aboveEMA ? c_gn : c_rd, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    table.cell(t, 0, r, "RSI", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, str.tostring(math.round(rsiVal, 0)), bgcolor=rsiVal > 70 ? c_rd : rsiVal < 30 ? c_gn : c_g, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    table.cell(t, 0, r, "Volume", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, volSpike ? "Spike ✅" : "Low ❌", bgcolor=volSpike ? c_gn : c_rd, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // Tier
+    tierShow = strategy.position_size > 0 ? exitTierL : strategy.position_size < 0 ? exitTierS : 0
+    tierStr = tierShow == 0 ? "Entry" : tierShow == 1 ? "TP1 ✅" : "TP2 ✅"
+    table.cell(t, 0, r, "Tier", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, tierStr, bgcolor=tierShow >= 1 ? c_gn : c_g, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // ATR Volatilite
+    atrPct = atrAvg > 0 ? (atrCurrent / atrAvg) * 100 : 0
+    table.cell(t, 0, r, "ATR Vol", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, str.tostring(math.round(atrPct, 0)) + "% " + (atrHighEnough ? "✅" : "❌"), bgcolor=atrHighEnough ? c_gn : c_rd, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // Equity + Compound
+    eqPct = ((strategy.equity - 1000) / 1000) * 100
+    table.cell(t, 0, r, "Equity", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, "$" + str.tostring(math.round(strategy.equity, 0)) + " (" + str.tostring(math.round(eqPct, 0)) + "%)", bgcolor=strategy.equity >= 1000 ? c_gn : c_rd, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    table.cell(t, 0, r, "Signal", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, longCond ? "▲ LONG" : shortCond ? "▼ SHORT" : "— Bekle", bgcolor=longCond ? c_gn : shortCond ? c_rd : c_g, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // Qty
+    table.cell(t, 0, r, "Qty", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    qShow = strategy.position_size != 0 ? str.tostring(math.round(math.abs(strategy.position_size), 4)) : "—"
+    table.cell(t, 1, r, qShow, bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    bShow = strategy.position_size > 0 ? barsInL : strategy.position_size < 0 ? barsInS : 0
+    table.cell(t, 0, r, "Bars", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, str.tostring(bShow) + "/" + str.tostring(maxBars), bgcolor=bShow >= maxBars ? color.new(color.orange, 60) : c_g, text_color=c_wt, text_size=size.small)

@@ -1,0 +1,557 @@
+// ============================================================
+// APEX REGIME STRATEGY v9.1 — Pine Script v6
+//
+// PHILOSOPHY: LESS IS MORE
+//
+// v6-v9 kept stacking filters:
+//   v6: 14 AND conditions → 0 signals
+//   v7: score system → poor quality
+//   v8: weighted score → 0 longs
+//   v9: 5 stacked filters → 0 signals again
+//
+// v9.1: Only 2 CORE filters + optional toggleable extras
+//   CORE 1: SuperTrend direction (trend)
+//   CORE 2: MACD crossover (timing/momentum)
+//   OPTIONAL: Volume, HTF, Pullback zone (each toggleable)
+//
+// Her eklenen AND filtre sinyal sayısını yarıya düşürür.
+// 5 filtre x %30 → %0.2 = neredeyse sıfır sinyal.
+//
+// Bu versiyon İLK ÖNCE çalışan sinyaller üretir,
+// sonra kullanıcı opsiyonel filtreleri tek tek açarak
+// A/B test yapabilir.
+//
+// STANDART grafik kullanın (HA grafik DEĞİL).
+// ============================================================
+
+//@version=6
+strategy(
+     title                  = "APEX Regime Strategy v9.1",
+     shorttitle             = "APEX-v9.1",
+     overlay                = true,
+     initial_capital        = 1000,
+     default_qty_type       = strategy.fixed,
+     default_qty_value      = 1,
+     commission_type        = strategy.commission.percent,
+     commission_value       = 0.045,
+     slippage               = 2,
+     pyramiding             = 0,
+     calc_on_every_tick     = false,
+     process_orders_on_close = true
+ )
+
+// ─────────────────────────────────────────────
+// INPUTS — CORE
+// ─────────────────────────────────────────────
+g1 = "🔵 Core — Trend (SuperTrend)"
+stPeriod    = input.int(10,    "SuperTrend Period",     group=g1, minval=5,  maxval=30)
+stMult      = input.float(2.0, "SuperTrend Multiplier", group=g1, step=0.5, minval=1.0, maxval=5.0)
+
+g2 = "🟡 Core — Entry (MACD)"
+macdFast    = input.int(12,   "MACD Fast",    group=g2, minval=5,  maxval=30)
+macdSlow    = input.int(26,   "MACD Slow",    group=g2, minval=15, maxval=50)
+macdSig     = input.int(9,    "MACD Signal",  group=g2, minval=3,  maxval=20)
+macdLookback = input.int(3,   "MACD Cross Lookback (bars)", group=g2, minval=1, maxval=5)
+
+g3 = "🟢 Optional Filters (A/B test)"
+useHTF       = input.bool(false, "🔲 4H HTF Filter",       group=g3, tooltip="4H SuperTrend ile yön filtresi. Açarsan trade sayısı düşer ama kalite artabilir.")
+useVolFilter = input.bool(false, "🔲 Volume Filter",       group=g3, tooltip="Volume > SMA(20)*0.8 gerekli. Fake sinyalleri filtreler.")
+usePBZone    = input.bool(false, "🔲 Pullback Zone Filter", group=g3, tooltip="Fiyat EMA±ATR arasında olmalı. Geç girişleri engeller.")
+useRSIFilter = input.bool(false, "🔲 RSI(14) Filter",      group=g3, tooltip="Long: RSI>40, Short: RSI<60. Aşırı alım/satımda engeller.")
+
+g4 = "🔴 Risk Engine"
+riskPct      = input.float(1.5, "Risk % per Trade",      group=g4, step=0.5, minval=0.5, maxval=5.0)
+leverage     = input.int(10,    "Leverage",              group=g4, minval=1,  maxval=20)
+atrLen       = input.int(14,    "ATR Period",            group=g4, minval=5,  maxval=30)
+atrSLMult    = input.float(1.5, "SL ATR Mult",          group=g4, step=0.25, minval=0.5, maxval=5.0)
+tp1ATRMult   = input.float(2.0, "TP1 ATR Mult (%50)",   group=g4, step=0.25, minval=1.0, maxval=8.0)
+tp2ATRMult   = input.float(3.5, "TP2 ATR Mult (%50)",   group=g4, step=0.5,  minval=2.0, maxval=12.0)
+useBE        = input.bool(true,  "TP1 → Breakeven SL",  group=g4)
+useTrailing  = input.bool(true,  "Trailing Stop (TP1+)", group=g4)
+trailATRMult = input.float(1.0, "Trail ATR Mult",       group=g4, step=0.25, minval=0.25, maxval=3.0)
+useTimeExit  = input.bool(true,  "Time Exit (losers)",   group=g4)
+maxBars      = input.int(20,    "Max Bars (time exit)",  group=g4, minval=5,  maxval=100)
+qtyStep      = input.float(0.001,"Qty Step",            group=g4, step=0.001, minval=0.001)
+minQty       = input.float(0.001,"Min Qty",             group=g4, step=0.001, minval=0.001)
+minNotional  = input.float(5.0,  "Min Notional ($)",     group=g4, step=1.0,  minval=1.0)
+
+g5 = "⚪ Optional Filter Settings"
+htfSTLen     = input.int(10,    "HTF ST Period",         group=g5, minval=5,  maxval=30)
+htfSTMult    = input.float(3.0, "HTF ST Multiplier",     group=g5, step=0.5,  minval=1.0, maxval=6.0)
+volLen       = input.int(20,    "Volume SMA Period",     group=g5, minval=10, maxval=50)
+volThresh    = input.float(0.8, "Volume Threshold",      group=g5, step=0.1,  minval=0.3, maxval=2.0)
+emaLen       = input.int(50,    "EMA Period (PB zone)",  group=g5, minval=10, maxval=200)
+pbATRMult    = input.float(2.0, "PB Zone ATR Mult",      group=g5, step=0.1,  minval=0.5, maxval=5.0)
+
+g6 = "⚪ Visual"
+showLabels   = input.bool(true,  "Signal Labels",  group=g6)
+showTable    = input.bool(true,  "Info Table",     group=g6)
+showDebug    = input.bool(false, "Debug Panel",    group=g6)
+webhookSym   = input.string("BTCUSDT", "Webhook Symbol", group=g6)
+
+// ─────────────────────────────────────────────
+// CORE 1 — SUPERTREND (1H trend direction)
+// ─────────────────────────────────────────────
+[stValue, stDir] = ta.supertrend(stMult, stPeriod)
+
+trendBull = stDir < 0   // SuperTrend below price = bullish
+trendBear = stDir > 0   // SuperTrend above price = bearish
+
+// ─────────────────────────────────────────────
+// CORE 2 — MACD CROSSOVER (entry timing)
+// ─────────────────────────────────────────────
+[macdLine, signalLine, macdHist] = ta.macd(close, macdFast, macdSlow, macdSig)
+
+macdBullX = ta.crossover(macdLine, signalLine)
+macdBearX = ta.crossunder(macdLine, signalLine)
+
+// Look back N bars for recent crossover
+var bool macdBullRecent = false
+var bool macdBearRecent = false
+macdBullRecent := false
+macdBearRecent := false
+for i = 0 to macdLookback - 1
+    if macdBullX[i]
+        macdBullRecent := true
+    if macdBearX[i]
+        macdBearRecent := true
+
+// ─────────────────────────────────────────────
+// OPTIONAL FILTERS (each toggleable)
+// ─────────────────────────────────────────────
+
+// --- HTF 4H SuperTrend ---
+[htfSTValue, htfSTDir] = request.security(syminfo.tickerid, "240", ta.supertrend(htfSTMult, htfSTLen), lookahead=barmerge.lookahead_off)
+htfOKLong  = useHTF ? htfSTDir < 0 : true
+htfOKShort = useHTF ? htfSTDir > 0 : true
+
+// --- Volume ---
+volSMA   = ta.sma(volume, volLen)
+volOK    = useVolFilter ? volume > volSMA * volThresh : true
+
+// --- Pullback Zone ---
+emaVal     = ta.ema(close, emaLen)
+atrNow     = ta.atr(atrLen)
+pbZoneHigh = emaVal + atrNow * pbATRMult
+pbZoneLow  = emaVal - atrNow * pbATRMult
+inPBZone   = usePBZone ? (close >= pbZoneLow and close <= pbZoneHigh) : true
+
+// --- RSI Filter ---
+rsi14      = ta.rsi(close, 14)
+rsiOKLong  = useRSIFilter ? rsi14 > 40 and rsi14 < 75 : true
+rsiOKShort = useRSIFilter ? rsi14 > 25 and rsi14 < 60 : true
+
+// ─────────────────────────────────────────────
+// ENTRY CONDITIONS
+// Core: SuperTrend + MACD
+// Optional: HTF, Volume, PB Zone, RSI
+// ─────────────────────────────────────────────
+longSignal  = trendBull and macdBullRecent and
+      htfOKLong  and volOK and inPBZone and rsiOKLong  and
+      barstate.isconfirmed
+
+shortSignal = trendBear and macdBearRecent and
+      htfOKShort and volOK and inPBZone and rsiOKShort and
+      barstate.isconfirmed
+
+// ─────────────────────────────────────────────
+// RISK ENGINE
+// ─────────────────────────────────────────────
+riskAmount    = strategy.equity * riskPct / 100
+slDistance    = atrNow * atrSLMult
+slPct         = slDistance / close
+
+rawQty        = riskAmount / slDistance
+maxQtyByLev   = (strategy.equity * leverage) / close
+rawQtyLimited = math.min(rawQty, maxQtyByLev)
+steppedQty    = math.floor(rawQtyLimited / qtyStep) * qtyStep
+notionalVal   = steppedQty * close
+qtyOK         = steppedQty >= minQty and notionalVal >= minNotional
+safeQty       = qtyOK ? steppedQty : 0.0
+
+minSLpct   = 100.0 / leverage * 0.25
+slTooClose = slPct * 100 < minSLpct
+
+longCond  = longSignal  and not slTooClose and qtyOK
+shortCond = shortSignal and not slTooClose and qtyOK
+
+// ─────────────────────────────────────────────
+// SL / TP LEVELS
+// ─────────────────────────────────────────────
+var float slL  = na
+var float tp1L = na
+var float tp2L = na
+var float slS  = na
+var float tp1S = na
+var float tp2S = na
+var float atrAtEntryL = na
+var float atrAtEntryS = na
+
+if longCond and strategy.position_size <= 0
+    atrAtEntryL := atrNow
+    slL  := close - slDistance
+    tp1L := close + atrAtEntryL * tp1ATRMult
+    tp2L := close + atrAtEntryL * tp2ATRMult
+
+if shortCond and strategy.position_size >= 0
+    atrAtEntryS := atrNow
+    slS  := close + slDistance
+    tp1S := close - atrAtEntryS * tp1ATRMult
+    tp2S := close - atrAtEntryS * tp2ATRMult
+
+if strategy.position_size == 0 and not longCond and not shortCond
+    slL  := na
+    tp1L := na
+    tp2L := na
+    slS  := na
+    tp1S := na
+    tp2S := na
+
+// ─────────────────────────────────────────────
+// EXIT MANAGEMENT
+// ─────────────────────────────────────────────
+var bool tp1HitL      = false
+var bool tp1HitS      = false
+var float posEntryL   = 0.0
+var float posEntryS   = 0.0
+var int closedAtL     = 0
+var int closedAtS     = 0
+var int entryBarL     = 0
+var int entryBarS     = 0
+
+if longCond and strategy.position_size <= 0
+    tp1HitL   := false
+    tp1HitS   := false
+    posEntryL := safeQty
+    posEntryS := 0.0
+    closedAtL := strategy.closedtrades
+    entryBarL := bar_index
+
+if shortCond and strategy.position_size >= 0
+    tp1HitL   := false
+    tp1HitS   := false
+    posEntryS := safeQty
+    posEntryL := 0.0
+    closedAtS := strategy.closedtrades
+    entryBarS := bar_index
+
+// TP1 detection
+newLong  = strategy.position_size > 0 and strategy.position_size[1] <= 0
+newShort = strategy.position_size < 0 and strategy.position_size[1] >= 0
+
+if newLong
+    closedAtL := strategy.closedtrades
+    tp1HitL   := false
+if newShort
+    closedAtS := strategy.closedtrades
+    tp1HitS   := false
+
+longPartial  = strategy.position_size > 0 and strategy.closedtrades > closedAtL
+shortPartial = strategy.position_size < 0 and strategy.closedtrades > closedAtS
+longHalf     = strategy.position_size > 0 and posEntryL > 0 and
+      strategy.position_size < posEntryL * 0.75
+shortHalf    = strategy.position_size < 0 and posEntryS > 0 and
+      strategy.position_size > -(posEntryS * 0.75)
+
+if (longPartial  or longHalf)  and not tp1HitL
+    tp1HitL := true
+if (shortPartial or shortHalf) and not tp1HitS
+    tp1HitS := true
+
+// Breakeven SL after TP1
+if tp1HitL and useBE and strategy.position_size > 0
+    slL := math.max(nz(slL), strategy.position_avg_price)
+if tp1HitS and useBE and strategy.position_size < 0
+    slS := math.min(nz(slS), strategy.position_avg_price)
+
+// Trailing stop tick conversion
+trailOffL  = nz(atrAtEntryL, atrNow) * trailATRMult
+trailOffS  = nz(atrAtEntryS, atrNow) * trailATRMult
+trailTickL = math.round(trailOffL / syminfo.mintick)
+trailTickS = math.round(trailOffS / syminfo.mintick)
+
+// Time exit
+barsInL = strategy.position_size > 0 ? bar_index - entryBarL : 0
+barsInS = strategy.position_size < 0 ? bar_index - entryBarS : 0
+
+// ─────────────────────────────────────────────
+// STRATEGY ORDERS
+// ─────────────────────────────────────────────
+if longCond and strategy.position_size <= 0
+    strategy.entry("LONG", strategy.long, qty=safeQty)
+if shortCond and strategy.position_size >= 0
+    strategy.entry("SHORT", strategy.short, qty=safeQty)
+
+// Exits
+if strategy.position_size > 0
+    if not tp1HitL
+        strategy.exit("L-TP1", "LONG",
+              limit=tp1L, stop=slL, qty_percent=50,
+              comment="TP1")
+    else if useTrailing
+        strategy.exit("L-TRAIL", "LONG",
+              trail_price=tp1L, trail_offset=trailTickL,
+              stop=slL, comment="Trail")
+    else
+        strategy.exit("L-TP2", "LONG",
+              limit=tp2L, stop=slL, comment="TP2")
+
+if strategy.position_size < 0
+    if not tp1HitS
+        strategy.exit("S-TP1", "SHORT",
+              limit=tp1S, stop=slS, qty_percent=50,
+              comment="TP1")
+    else if useTrailing
+        strategy.exit("S-TRAIL", "SHORT",
+              trail_price=tp1S, trail_offset=trailTickS,
+              stop=slS, comment="Trail")
+    else
+        strategy.exit("S-TP2", "SHORT",
+              limit=tp2S, stop=slS, comment="TP2")
+
+// Time exit — only losing trades
+if useTimeExit and strategy.position_size > 0 and barsInL >= maxBars and strategy.openprofit <= 0
+    strategy.close("LONG", comment="TimeExit")
+    tp1HitL   := false
+    posEntryL := 0.0
+
+if useTimeExit and strategy.position_size < 0 and barsInS >= maxBars and strategy.openprofit <= 0
+    strategy.close("SHORT", comment="TimeExit")
+    tp1HitS   := false
+    posEntryS := 0.0
+
+// Close on trend reversal
+if strategy.position_size > 0 and trendBear
+    strategy.close("LONG", comment="ST Flip")
+    tp1HitL   := false
+    posEntryL := 0.0
+if strategy.position_size < 0 and trendBull
+    strategy.close("SHORT", comment="ST Flip")
+    tp1HitS   := false
+    posEntryS := 0.0
+
+// ─────────────────────────────────────────────
+// WEBHOOK — string concat
+// ─────────────────────────────────────────────
+buildWH(_side) =>
+    _sl  = _side == "long" ?
+          str.tostring(math.round(slL,  2)) :
+          str.tostring(math.round(slS,  2))
+    _tp1 = _side == "long" ?
+          str.tostring(math.round(tp1L, 2)) :
+          str.tostring(math.round(tp1S, 2))
+    _tp2 = _side == "long" ?
+          str.tostring(math.round(tp2L, 2)) :
+          str.tostring(math.round(tp2S, 2))
+    '{"source":"apex_v91"' +
+      ',"symbol":"'  + webhookSym + '"' +
+      ',"side":"'    + _side + '"' +
+      ',"trend":"'   + (trendBull ? "BULL" : "BEAR") + '"' +
+      ',"entry":'    + str.tostring(math.round(close, 2)) +
+      ',"sl":'       + _sl +
+      ',"tp1":'      + _tp1 +
+      ',"tp2":'      + _tp2 +
+      ',"qty":'      + str.tostring(math.round(safeQty, 6)) +
+      ',"risk_pct":' + str.tostring(riskPct) + '}'
+
+if longCond
+    alert(buildWH("long"),  alert.freq_once_per_bar_close)
+if shortCond
+    alert(buildWH("short"), alert.freq_once_per_bar_close)
+
+// ─────────────────────────────────────────────
+// VISUALS
+// ─────────────────────────────────────────────
+
+// SuperTrend line
+plot(stValue, "SuperTrend",
+     color=trendBull ? color.new(color.green, 30) : color.new(color.red, 30),
+     linewidth=2, style=plot.style_linebr)
+
+// EMA (only if PB zone filter is on)
+plot(usePBZone ? emaVal : na, "EMA", color=color.new(color.orange, 30), linewidth=1)
+
+// SL/TP lines
+plot(strategy.position_size > 0 ? slL  : na, "SL(L)",  color=color.red,   linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size > 0 ? tp1L : na, "TP1(L)", color=color.lime,  linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size > 0 ? tp2L : na, "TP2(L)", color=color.green, linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size < 0 ? slS  : na, "SL(S)",  color=color.red,   linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size < 0 ? tp1S : na, "TP1(S)", color=color.lime,  linewidth=1, style=plot.style_linebr)
+plot(strategy.position_size < 0 ? tp2S : na, "TP2(S)", color=color.green, linewidth=1, style=plot.style_linebr)
+
+// Signal arrows
+plotshape(longCond,  "▲ LONG",  shape.triangleup,   location.belowbar, color.new(color.lime, 0), size=size.small)
+plotshape(shortCond, "▼ SHORT", shape.triangledown, location.abovebar, color.new(color.red,  0), size=size.small)
+
+// MACD crossover dots
+plotshape(macdBullX and trendBull, "MACD↑", shape.circle, location.belowbar, color.new(color.aqua, 40), size=size.tiny)
+plotshape(macdBearX and trendBear, "MACD↓", shape.circle, location.abovebar, color.new(color.orange,40), size=size.tiny)
+
+// Blocked signals
+plotshape(longSignal  and not longCond,  "BlkL", shape.xcross, location.belowbar, color.new(color.orange, 60), size=size.tiny)
+plotshape(shortSignal and not shortCond, "BlkS", shape.xcross, location.abovebar, color.new(color.orange, 60), size=size.tiny)
+
+// Labels
+if showLabels and longCond
+    rr = slL < close ?
+          math.round((tp1L - close) / (close - slL), 1) : 0.0
+    label.new(bar_index, low - atrNow * 0.8,
+              "▲ LONG\nRR:" + str.tostring(rr) +
+              "\nSL:" + str.tostring(math.round(slL, 0)) +
+              "\nTP1:" + str.tostring(math.round(tp1L, 0)),
+              style=label.style_label_up, color=color.new(color.green, 10),
+              textcolor=color.white, size=size.small)
+
+if showLabels and shortCond
+    rr = slS > close ?
+          math.round((close - tp1S) / (slS - close), 1) : 0.0
+    label.new(bar_index, high + atrNow * 0.8,
+              "▼ SHORT\nRR:" + str.tostring(rr) +
+              "\nSL:" + str.tostring(math.round(slS, 0)) +
+              "\nTP1:" + str.tostring(math.round(tp1S, 0)),
+              style=label.style_label_down, color=color.new(color.red, 10),
+              textcolor=color.white, size=size.small)
+
+// Bar coloring — only when in position
+barcolor(strategy.position_size > 0 ? color.new(color.green, 70) :
+         strategy.position_size < 0 ? color.new(color.red,   70) : na)
+
+// Trend background — very subtle
+bgcolor(trendBull ? color.new(color.green, 95) :
+        trendBear ? color.new(color.red,   95) : na, title="Trend BG")
+
+// ─────────────────────────────────────────────
+// INFO TABLE
+// ─────────────────────────────────────────────
+if showTable and barstate.islast
+    var table t = table.new(position.top_right, 2, 14,
+                            border_width=1, border_color=color.gray,
+                            frame_color=color.gray, frame_width=1)
+    c_g  = color.new(color.gray,   60)
+    c_gn = color.new(color.green,  60)
+    c_rd = color.new(color.red,    60)
+    c_nv = color.new(color.navy,   30)
+    c_wt = color.white
+
+    r = 0
+    table.cell(t, 0, r, "APEX v9.1", bgcolor=color.navy, text_color=c_wt, text_size=size.normal)
+    table.cell(t, 1, r, "LESS IS MORE", bgcolor=color.navy, text_color=c_wt, text_size=size.normal)
+    r += 1
+
+    // SuperTrend direction
+    table.cell(t, 0, r, "1H Trend", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, trendBull ? "BULL ✅" : trendBear ? "BEAR 🔻" : "—",
+               bgcolor=trendBull ? c_gn : c_rd, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // MACD
+    table.cell(t, 0, r, "MACD", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    mStr = macdBullX ? "🟢 CROSS UP" : macdBearX ? "🔴 CROSS DN" : macdLine > signalLine ? "Bull ↑" : "Bear ↓"
+    table.cell(t, 1, r, mStr,
+               bgcolor=macdLine > signalLine ? c_gn : c_rd,
+               text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // Optional filters status
+    table.cell(t, 0, r, "Filters", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    fStr = (useHTF ? "HTF " : "") + (useVolFilter ? "VOL " : "") +
+           (usePBZone ? "PB " : "") + (useRSIFilter ? "RSI " : "")
+    table.cell(t, 1, r, fStr == "" ? "NONE (raw)" : fStr,
+               bgcolor=fStr == "" ? c_g : color.new(color.orange, 60),
+               text_color=c_wt, text_size=size.tiny)
+    r += 1
+
+    // Qty
+    table.cell(t, 0, r, "Qty", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, str.tostring(math.round(steppedQty, 6)) +
+               " $" + str.tostring(math.round(notionalVal, 0)) + (qtyOK ? " ✅" : " ❌"),
+               bgcolor=qtyOK ? c_gn : c_rd, text_color=c_wt, text_size=size.tiny)
+    r += 1
+
+    // SL
+    table.cell(t, 0, r, "SL", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, slTooClose ? "❌ Too Close" : "✅ OK",
+               bgcolor=slTooClose ? c_rd : c_gn, text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // TP1 status
+    table.cell(t, 0, r, "TP1", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, (tp1HitL or tp1HitS) ? "✅ Hit → Trail" : "⏳",
+               bgcolor=(tp1HitL or tp1HitS) ? color.new(color.teal, 60) : c_g,
+               text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // Signal
+    table.cell(t, 0, r, "Signal", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, longCond ? "▲ LONG" : shortCond ? "▼ SHORT" : "— Wait",
+               bgcolor=longCond ? color.new(color.green, 30) :
+                       shortCond ? color.new(color.red, 30) : c_g,
+               text_color=c_wt, text_size=size.small)
+    r += 1
+
+    // Bars in trade
+    bShow = strategy.position_size > 0 ? barsInL : strategy.position_size < 0 ? barsInS : 0
+    table.cell(t, 0, r, "Bars In", bgcolor=c_g, text_color=c_wt, text_size=size.small)
+    table.cell(t, 1, r, str.tostring(bShow) + " / " + str.tostring(maxBars),
+               bgcolor=bShow >= maxBars ? color.new(color.orange, 60) : c_g,
+               text_color=c_wt, text_size=size.small)
+
+// ─────────────────────────────────────────────
+// DEBUG PANEL
+// ─────────────────────────────────────────────
+var int totalBars  = 0
+var int barsBull   = 0
+var int barsBear   = 0
+var int barsMACDL  = 0
+var int barsMACDS  = 0
+var int barsVolOK  = 0
+var int barsPB     = 0
+var int barsLongS  = 0
+var int barsShortS = 0
+
+if barstate.isconfirmed
+    totalBars += 1
+    barsBull  += trendBull       ? 1 : 0
+    barsBear  += trendBear       ? 1 : 0
+    barsMACDL += macdBullRecent  ? 1 : 0
+    barsMACDS += macdBearRecent  ? 1 : 0
+    barsVolOK += volOK           ? 1 : 0
+    barsPB    += inPBZone        ? 1 : 0
+    barsLongS += longSignal      ? 1 : 0
+    barsShortS+= shortSignal     ? 1 : 0
+
+pct(_v) => totalBars > 0 ?
+      str.tostring(math.round(_v / totalBars * 100, 1)) + "%" : "—"
+
+if showDebug and barstate.islast
+    var table dt = table.new(position.bottom_right, 2, 11,
+                             border_width=1, border_color=color.gray,
+                             frame_color=color.gray, frame_width=1)
+    c_d = color.new(color.gray, 60)
+    c_p = color.new(color.purple, 30)
+    c_w = color.white
+
+    table.cell(dt, 0, 0,  "DEBUG v9.1",   bgcolor=c_p, text_color=c_w, text_size=size.small)
+    table.cell(dt, 1, 0,  "% True",       bgcolor=c_p, text_color=c_w, text_size=size.small)
+    table.cell(dt, 0, 1,  "Bars",          bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 1,  str.tostring(totalBars), bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 2,  "ST Bull",       bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 2,  pct(barsBull),   bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 3,  "ST Bear",       bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 3,  pct(barsBear),   bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 4,  "MACD Bull X",   bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 4,  pct(barsMACDL),  bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 5,  "MACD Bear X",   bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 5,  pct(barsMACDS),  bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 6,  "Vol OK",        bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 6,  pct(barsVolOK),  bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 7,  "PB Zone",       bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 7,  pct(barsPB),     bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 8,  "Long Sig",      bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 8,  pct(barsLongS),  bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 9,  "Short Sig",     bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 1, 9,  pct(barsShortS), bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    table.cell(dt, 0, 10, "Opt Filters",   bgcolor=c_d, text_color=c_w, text_size=size.tiny)
+    fInfo = (useHTF ? "HTF " : "") + (useVolFilter ? "VOL " : "") + (usePBZone ? "PB " : "") + (useRSIFilter ? "RSI " : "")
+    table.cell(dt, 1, 10, fInfo == "" ? "OFF" : fInfo,
+               bgcolor=c_d, text_color=c_w, text_size=size.tiny)
